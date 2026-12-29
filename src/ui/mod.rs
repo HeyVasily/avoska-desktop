@@ -3,6 +3,7 @@
 
 mod dialogs;
 mod files;
+mod placement;
 mod rows;
 
 use crate::display;
@@ -82,6 +83,12 @@ fn choose_language() {
     }
 }
 
+fn is_wayland(window: &slint::winit_030::winit::window::Window) -> bool {
+    use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    let handle = window.display_handle();
+    handle.is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
+}
+
 impl Ui {
     pub fn new(
         shared: Arc<Shared>,
@@ -108,6 +115,7 @@ impl Ui {
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
+        ui.fit_first_window();
         choose_language();
         #[cfg(feature = "e2e-hooks")]
         match std::env::var("AVOSKA_E2E_COLOR_SCHEME").as_deref() {
@@ -212,11 +220,6 @@ impl Ui {
     }
 
     fn on_wayland(&self) -> bool {
-        use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-        let is_wayland = |window: &slint::winit_030::winit::window::Window| {
-            let handle = window.display_handle();
-            handle.is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
-        };
         self.window.window().with_winit_window(is_wayland).unwrap_or(false)
     }
 

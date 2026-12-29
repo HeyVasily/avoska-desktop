@@ -1,6 +1,6 @@
 //! The connection to Syncthing: finds it, loads the whole state, then follows its events.
 
-use crate::client::{Client, Error};
+use crate::client::{Client, Error, Session};
 use crate::edit;
 use crate::locate::{Located, Locator};
 use crate::problem::{Msg, Problem};
@@ -187,8 +187,8 @@ impl Watcher {
                 let problem = Problem::new(Msg::TooOld, version);
                 return Attempt::Failed(ConnState::Unsupported, problem);
             }
-            let error = match version.and_then(|version| self.load(&client, version)) {
-                Ok(cursor) => {
+            let error = match version.and_then(|version| self.load(client, version)) {
+                Ok((session, cursor)) => {
                     statelog::log("ready", || {
                         let state = self.shared.state();
                         json!({
@@ -198,7 +198,7 @@ impl Watcher {
                         })
                     });
                     self.publish(true);
-                    let error = self.follow(&client, cursor);
+                    let error = self.follow(&session, cursor);
                     statelog::log("dropped", || json!({ "restart": error.is_none() }));
                     return Attempt::Dropped;
                 }
@@ -219,30 +219,29 @@ impl Watcher {
     }
 
     /// The subscription comes first and the state second, so nothing in between is missed.
-    fn load(&mut self, client: &Client, version: SystemVersion) -> Result<Cursor, Error> {
-        let status = client.system_status()?;
-        let newest = client.events(MASK, 0, 1, Duration::ZERO)?;
+    fn load(&mut self, client: Client, version: SystemVersion) -> Result<(Session, Cursor), Error> {
+        let own_id = client.system_status()?.my_id;
+        let session = Session { client, own_id };
+        let newest = session.events(MASK, 0, 1, Duration::ZERO)?;
         let cursor = Cursor::at(newest.last());
         {
             let mut state = self.shared.state();
-            state.my_id = status.my_id;
+            state.set_my_id(&session.own_id);
             state.version = version;
         }
-        self.load_config(client, true)?;
-        self.load_offers(client)?;
-        self.shared.set_client(Some(client.clone()));
+        self.load_config(&session, true)?;
+        self.load_offers(&session)?;
+        self.shared.set_client(Some(session.clone()));
         let mut state = self.shared.state();
-        // Their events can have come before the subscription.
-        state.unconfirmed.clear();
         state.conn = ConnState::Connected;
         state.connects += 1;
         state.problem = Problem::default();
-        Ok(cursor)
+        Ok((session, cursor))
     }
 
     /// Loads the configuration and what is not known yet about the folders and shares in it, or
     /// everything about them.
-    fn load_config(&mut self, client: &Client, all: bool) -> Result<(), Error> {
+    fn load_config(&mut self, client: &Session, all: bool) -> Result<(), Error> {
         let unsaved = edit::load_config(&self.shared, client)?;
         if self.unsaved != unsaved {
             self.unsaved = unsaved;
@@ -281,7 +280,7 @@ impl Watcher {
     }
 
     /// None when Syncthing has restarted, events were lost or the application quits, else the error.
-    fn follow(&mut self, client: &Client, mut cursor: Cursor) -> Option<Error> {
+    fn follow(&mut self, client: &Session, mut cursor: Cursor) -> Option<Error> {
         let mut pending = false;
         loop {
             if self.quits() {

@@ -523,12 +523,17 @@ def keyboard(test):
 @check("checks")
 def table_keyboard(test):
     """The cursor goes through devices, folders and cells, opens their dialogs and stays where it was."""
+    from PIL import Image
     one, _two = test.small_folders()
     app = test.ready(one, focus=True)
     desktop = test.desktop
-    if desktop.kind in ("wayland", "win32"):
+    if desktop.kind == "wayland":
         desktop.fill_screen(app)
     before = test.screenshot("0")
+    with Image.open(before) as image:
+        left, top, right, bottom = desktop.region(app, image)
+        inside = left >= 0 and top >= 0 and right <= image.width and bottom <= image.height
+        assert inside, f"the window at {(left, top, right, bottom)} does not fit the screen {image.size}"
     steps = [("Right", "cursor", {"row": 1, "column": 1}), ("Up", "cursor", {"row": 0, "column": 1}),
              ("Return", "dialog", {"kind": "Device"}), ("Escape", "dialog", {"kind": "None"}),
              ("Down", "cursor", {"row": 1, "column": 1}), ("Down", "cursor", {"row": 2, "column": 1}),
@@ -539,11 +544,7 @@ def table_keyboard(test):
         press(desktop, app, key, kind, **fields)
         time.sleep(0.2)
         after = test.screenshot(str(number))
-        if not differs(desktop, app, before, after):
-            from PIL import Image
-            with Image.open(after) as image:
-                where = f"window at {desktop.region(app, image)}, screen {image.size}"
-            raise AssertionError(f"{key} moved the cursor, but nothing changed on the screen; {where}")
+        assert differs(desktop, app, before, after), f"{key} changed nothing on the screen"
         before = after
 
 

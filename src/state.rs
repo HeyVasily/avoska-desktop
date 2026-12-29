@@ -1,7 +1,7 @@
 //! What the application knows about Syncthing. Pure data: the event thread changes it, the UI
 //! thread copies from it, and nobody holds its lock during I/O.
 
-use crate::client::Client;
+use crate::client::Session;
 use crate::display;
 pub use crate::gen_ui::{CellState, ConnState, PauseAction, RowState, TrayKind};
 use crate::local::{Local, Paused};
@@ -209,15 +209,22 @@ pub struct AppState {
     pub offers: BTreeSet<(String, String)>,
     /// The devices that this application has paused; see `edit`. The file only mirrors this.
     pub paused_here: Paused,
-    /// Those of them whose `DevicePaused` has not come yet. An event about a resume that comes
-    /// before it is older than the pause.
-    pub unconfirmed: BTreeSet<String>,
 }
 
 impl AppState {
-    /// The devices of this Syncthing that the application has paused.
-    pub fn ours(&mut self) -> &mut BTreeSet<String> {
-        self.paused_here.entry(self.my_id.clone()).or_default()
+    /// The devices that the application has paused in the Syncthing with this ID.
+    pub fn ours(&mut self, own_id: &str) -> &mut BTreeSet<String> {
+        self.paused_here.entry(own_id.to_owned()).or_default()
+    }
+
+    /// Nothing that is known about one Syncthing is true for another.
+    pub fn set_my_id(&mut self, own_id: &str) {
+        if self.my_id != own_id {
+            self.my_id = own_id.to_owned();
+            self.folders.clear();
+            self.devices.clear();
+            self.offers.clear();
+        }
     }
 
     /// Takes over the configuration and keeps what is known about folders and devices that
@@ -334,7 +341,7 @@ impl AppState {
     pub fn apply(&mut self, event: &Event) -> Effect {
         let text = |key: &str| event.data[key].as_str().unwrap_or_default();
         match event.kind.as_str() {
-            "ConfigSaved" => return Effect::ReloadConfig,
+            "ConfigSaved" | "DevicePaused" | "DeviceResumed" => return Effect::ReloadConfig,
             "PendingFoldersChanged" => return Effect::ReloadPending,
             "StateChanged" => {
                 if let Some(folder) = self.folders.get_mut(text("folder")) {
@@ -373,20 +380,6 @@ impl AppState {
                 if let Some(device) = self.devices.get_mut(text("id")) {
                     device.connected = event.kind == "DeviceConnected";
                     device.last_seen = event.time.clone();
-                }
-            }
-            "DevicePaused" | "DeviceResumed" => {
-                let id = text("device");
-                let paused = event.kind == "DevicePaused";
-                if let Some(device) = self.devices.get_mut(id) {
-                    device.paused = paused;
-                }
-                let is_older = self.unconfirmed.contains(id);
-                if paused {
-                    self.unconfirmed.remove(id);
-                } else if !is_older {
-                    // Whoever pauses the device next, it is not this pause any more.
-                    self.ours().remove(id);
                 }
             }
             _ => {}
@@ -543,7 +536,7 @@ fn shown(name: &str, instead: &str) -> String {
 pub struct Shared {
     state: Mutex<AppState>,
     local: Mutex<Local>,
-    client: Mutex<Option<Client>>,
+    client: Mutex<Option<Session>>,
     visible: AtomicBool,
 }
 
@@ -565,11 +558,11 @@ impl Shared {
     }
 
     /// The client of the current connection; none while disconnected.
-    pub fn client(&self) -> Option<Client> {
+    pub fn client(&self) -> Option<Session> {
         self.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
-    pub fn set_client(&self, client: Option<Client>) {
+    pub fn set_client(&self, client: Option<Session>) {
         *self.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = client;
     }
 
@@ -753,30 +746,18 @@ mod tests {
     fn only_a_pause_from_here_can_be_resumed_here() {
         let mut state = state();
         assert_eq!(state.tray().action, PauseAction::Pause);
-        state.apply(&event("DevicePaused", json!({"device": "OTHER12-X"})));
+        for change in ["DevicePaused", "DeviceResumed"] {
+            let effect = state.apply(&event(change, json!({"device": "OTHER12-X"})));
+            assert_eq!(effect, Effect::ReloadConfig);
+        }
+        state.devices.get_mut("OTHER12-X").unwrap().paused = true;
         let tray = state.tray();
         assert_eq!((tray.kind, tray.action), (TrayKind::Paused, PauseAction::None));
-        state.ours().insert("OTHER12-X".into());
+        state.ours("ME").insert("OTHER12-X".into());
         assert_eq!(state.tray().action, PauseAction::Resume);
         state.conn = ConnState::NotRunning;
         let tray = state.tray();
         assert_eq!((tray.kind, tray.action), (TrayKind::Offline, PauseAction::None));
-    }
-
-    #[test]
-    fn a_resume_ends_the_pause_from_here() {
-        let mut state = state();
-        let device = |kind| event(kind, json!({"device": "OTHER12-X"}));
-        // The resume is older than the pause from here, whose own event comes after it.
-        state.ours().insert("OTHER12-X".into());
-        state.unconfirmed.insert("OTHER12-X".into());
-        state.apply(&device("DeviceResumed"));
-        state.apply(&device("DevicePaused"));
-        assert_eq!(state.tray().action, PauseAction::Resume);
-        // Now the user resumes and pauses it in Syncthing.
-        state.apply(&device("DeviceResumed"));
-        state.apply(&device("DevicePaused"));
-        assert_eq!(state.tray().action, PauseAction::None);
     }
 
     #[test]

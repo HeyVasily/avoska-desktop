@@ -228,11 +228,11 @@ fn a_click_does_what_was_shown_or_nothing() {
     assert!(test.commands.try_recv().is_err(), "nothing is left to pause");
     assert_eq!(test.data().get_pause_action(), PauseAction::None);
 
-    test.shared.state().ours().insert(name(1));
+    test.shared.state().ours("").insert(name(1));
     test.ui.refresh();
     assert_eq!(test.data().get_pause_action(), PauseAction::Resume);
     test.shared.state().devices.values_mut().for_each(|it| it.paused = false);
-    test.shared.state().ours().clear();
+    test.shared.state().ours("").clear();
     pause();
     assert!(test.commands.try_recv().is_err(), "Resume must not pause");
 
@@ -249,7 +249,7 @@ fn a_click_does_what_was_shown_or_nothing() {
 fn syncing_can_be_resumed_without_folders() {
     let test = open(0, 1);
     test.shared.state().devices.values_mut().for_each(|it| it.paused = true);
-    test.shared.state().ours().insert(name(1));
+    test.shared.state().ours("").insert(name(1));
     test.ui.refresh();
     let mut found = ElementHandle::find_by_accessible_label(&test.ui.window, "Resume syncing");
     found.next().expect("a button").invoke_accessible_default_action();

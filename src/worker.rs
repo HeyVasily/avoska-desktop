@@ -2,11 +2,11 @@
 //! for the files, where a request can take long, and one for all the rest. Each has its own type of
 //! commands, so that all changes of the configuration wait for each other.
 
-use crate::client::Client;
+use crate::client::{Client, Session};
 use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
 use crate::state::Shared;
-use crate::types::{BrowseEntry, FolderConfig, Traffic};
+use crate::types::{BrowseEntry, FolderConfig, Ignores, Traffic};
 use crate::{edit, shell, statelog};
 use serde_json::json;
 use std::sync::Arc;
@@ -93,7 +93,7 @@ pub struct Selection {
     pub locked: Option<Problem>,
 }
 
-fn client(shared: &Shared) -> Result<Client, Problem> {
+fn session(shared: &Shared) -> Result<Session, Problem> {
     shared.client().ok_or_else(|| Msg::NotConnected.into())
 }
 
@@ -102,12 +102,12 @@ pub fn run_files(shared: Arc<Shared>, commands: Receiver<FileCommand>, reply: im
         match command {
             FileCommand::Browse { folder, prefix, request } => {
                 let started = std::time::Instant::now();
-                let entries = client(&shared).and_then(|client| {
-                    browse(&client, &folder.id, &prefix).map_err(|error| {
-                        // Syncthing calls a paused folder unknown.
-                        let paused = folder_config(&client, &folder.id).is_ok_and(|it| it.paused);
-                        if paused { Msg::FolderPaused.into() } else { error }
-                    })
+                let entries = session(&shared).and_then(|session| {
+                    // Syncthing would call a paused folder unknown.
+                    if folder_config(&session, &folder)?.paused {
+                        return Err(Msg::FolderPaused.into());
+                    }
+                    browse(&session, &folder.id, &prefix)
                 });
                 statelog::log("browsed", || {
                     json!({
@@ -124,10 +124,8 @@ pub fn run_files(shared: Arc<Shared>, commands: Receiver<FileCommand>, reply: im
                 reply(Reply::Ignores { folder, selection });
             }
             FileCommand::Apply { folder, baseline, rules } => {
-                let error = client_with(&shared, &folder)
-                    .and_then(|client| {
-                        apply(&client, is_windows(&shared), &folder.id, &baseline, &rules)
-                    })
+                let error = session(&shared)
+                    .and_then(|it| apply(&it, is_windows(&shared), &folder, &baseline, &rules))
                     .err();
                 let selection = load(&shared, &folder);
                 reply(Reply::Applied { folder, selection, error });
@@ -145,11 +143,11 @@ pub fn run(
     for command in commands {
         match command {
             Command::Pause => {
-                let change = |client: &Client| edit::pause(&shared, client);
+                let change = |session: &Session| edit::pause(&shared, session);
                 reply(Reply::Paused(edited(&shared, change)));
             }
             Command::Resume => {
-                let change = |client: &Client| edit::resume(&shared, client);
+                let change = |session: &Session| edit::resume(&shared, session);
                 reply(Reply::Paused(edited(&shared, change)));
             }
             Command::ReadTraffic => {
@@ -157,7 +155,7 @@ pub fn run(
                 reply(Reply::Traffic(answer.map(|it| it.total)));
             }
             Command::AddFolder { label, path } => {
-                let change = |client: &Client| edit::add_folder(client, &label, &path);
+                let change = |session: &Session| edit::add_folder(session, &label, &path);
                 reply(Reply::FolderAdded(edited(&shared, change)));
             }
             Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
@@ -176,22 +174,14 @@ fn system<T>(done: Result<T, String>) -> Result<T, Problem> {
 /// Changes the configuration and loads it again, so that the reply finds the change in the state.
 fn edited(
     shared: &Shared,
-    change: impl FnOnce(&Client) -> Result<(), Problem>,
+    change: impl FnOnce(&Session) -> Result<(), Problem>,
 ) -> Result<(), Problem> {
-    let client = client(shared)?;
-    let done = change(&client);
+    let session = session(shared)?;
+    let done = change(&session);
     // Also after a failure: a part of the change can be done. When the file of the application
     // cannot be saved, the event thread tells it: it loads the configuration as well.
-    let loaded = edit::load_config(shared, &client).map(drop);
+    let loaded = edit::load_config(shared, &session).map(drop);
     done.and(loaded.map_err(Problem::from))
-}
-
-/// The client, if the folder is still the one that the user has seen.
-fn client_with(shared: &Shared, folder: &FolderRef) -> Result<Client, Problem> {
-    let client = client(shared)?;
-    let is_same = client.system_status()?.my_id == folder.syncthing
-        && client.config()?.folders.iter().any(|it| it.id == folder.id && it.path == folder.path);
-    if is_same { Ok(client) } else { Err(Problem::new(Msg::FolderReplaced, &folder.path)) }
 }
 
 fn is_windows(shared: &Shared) -> bool {
@@ -207,14 +197,18 @@ pub fn browse(client: &Client, folder: &str, prefix: &str) -> Result<Vec<BrowseE
 
 fn load(shared: &Shared, folder: &FolderRef) -> Selection {
     let locked = |reason: Problem| Selection { locked: Some(reason), ..Default::default() };
-    client_with(shared, folder)
-        .and_then(|client| load_selection(&client, is_windows(shared), &folder.id))
+    session(shared)
+        .and_then(|session| load_selection(&session, is_windows(shared), folder))
         .unwrap_or_else(locked)
 }
 
 /// The error says why the ignore file cannot be used.
-pub fn load_selection(client: &Client, windows: bool, folder: &str) -> Result<Selection, Problem> {
-    let file = read(client, windows, folder)?.1;
+pub fn load_selection(
+    session: &Session,
+    windows: bool,
+    folder: &FolderRef,
+) -> Result<Selection, Problem> {
+    let file = read(session, windows, folder)?.1;
     Ok(Selection {
         user_patterns: file.has_user_patterns(),
         block_wins: file.block_wins,
@@ -224,28 +218,32 @@ pub fn load_selection(client: &Client, windows: bool, folder: &str) -> Result<Se
     })
 }
 
-fn folder_config(client: &Client, folder: &str) -> Result<FolderConfig, Problem> {
-    let found = client.config()?.folders.into_iter().find(|it| it.id == folder);
-    found.ok_or_else(|| Msg::FolderGone.into())
+/// The folder, if it is still the one that the user has seen.
+fn folder_config(session: &Session, folder: &FolderRef) -> Result<FolderConfig, Problem> {
+    let folders = session.config()?.folders.into_iter();
+    let found = folders
+        .filter(|_| session.own_id == folder.syncthing)
+        .find(|it| it.id == folder.id && it.path == folder.path);
+    found.ok_or_else(|| Problem::new(Msg::FolderReplaced, &folder.path))
 }
 
 /// Fails unless the lines of the ignore file are really known.
 fn read(
-    client: &Client,
+    session: &Session,
     windows: bool,
-    folder: &str,
+    folder: &FolderRef,
 ) -> Result<(Vec<String>, IgnoreFile), Problem> {
-    let config = folder_config(client, folder)?;
+    let config = folder_config(session, folder)?;
     if config.kind == "receiveencrypted" {
         // Syncthing writes the file of such a folder but never reads it.
         return Err(Msg::EncryptedFolder.into());
     }
-    let answer = client.ignores(folder)?;
+    let answer = session.ignores(&folder.id)?;
     if let Some(error) = answer.error.filter(|error| !error.is_empty()) {
         return Err(Problem::new(Msg::IgnoreError, error));
     }
     if answer.ignore.is_none() && answer.expanded.is_none() {
-        check_no_ignore_file(client, &config)?;
+        check_no_ignore_file(session, &config)?;
     }
     let lines = answer.ignore.unwrap_or_default();
     let file = IgnoreFile::parse(&lines, windows).map_err(|_| Problem::from(Msg::BlockEdited))?;
@@ -267,28 +265,28 @@ fn check_no_ignore_file(client: &Client, config: &FolderConfig) -> Result<(), Pr
 }
 
 pub fn apply(
-    client: &Client,
+    session: &Session,
     windows: bool,
-    folder: &str,
+    folder: &FolderRef,
     baseline: &Rules,
     rules: &Rules,
 ) -> Result<(), Problem> {
-    let (old, file) = read(client, windows, folder)?;
+    let (old, file) = read(session, windows, folder)?;
     if file.rules != *baseline {
         return Err(Msg::SelectionChanged.into());
     }
-    write_checked(client, folder, &old, &file.with_rules(rules))
+    write_checked(session, folder, &old, &file.with_rules(rules))
 }
 
 /// Writes the lines and puts the old ones back when Syncthing reports an error in the new ones.
 /// Anything else that comes back was not written here and is left alone.
 pub fn write_checked(
-    client: &Client,
-    folder: &str,
+    session: &Session,
+    folder: &FolderRef,
     old: &[String],
     new: &[String],
 ) -> Result<(), Problem> {
-    let answer = client.set_ignores(folder, new)?;
+    let answer = write(session, folder, new)?;
     let error = answer.error.filter(|error| !error.is_empty());
     let written = answer.ignore.unwrap_or_default() == new;
     let reason = match error {
@@ -296,10 +294,11 @@ pub fn write_checked(
         Some(error) if written => error,
         _ => return Err(Msg::NotConfirmed.into()),
     };
-    let restored = client.set_ignores(folder, old)?;
-    if restored.ignore.unwrap_or_default() == old {
-        Err(Problem::new(Msg::Refused, reason))
-    } else {
-        Err(Problem::new(Msg::RefusedCheckFile, reason))
-    }
+    let restored = write(session, folder, old).is_ok_and(|it| it.ignore.unwrap_or_default() == old);
+    Err(Problem::new(if restored { Msg::Refused } else { Msg::RefusedCheckFile }, reason))
+}
+
+fn write(session: &Session, folder: &FolderRef, lines: &[String]) -> Result<Ignores, Problem> {
+    folder_config(session, folder)?;
+    Ok(session.set_ignores(&folder.id, lines)?)
 }

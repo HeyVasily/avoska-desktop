@@ -2,8 +2,9 @@
 //! other hosts switched off.
 #![allow(dead_code)] // Each test file uses its own part of this module.
 
-use avoska_desktop::client::{Client, Endpoint};
+use avoska_desktop::client::{Client, Endpoint, Session};
 use avoska_desktop::locate::{Located, Locator};
+use avoska_desktop::worker::FolderRef;
 use serde_json::{Value, json};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -137,6 +138,16 @@ impl Syncthing {
         Client::new(&self.endpoint())
     }
 
+    pub fn session(&self) -> Session {
+        Session { client: self.client(), own_id: self.id() }
+    }
+
+    pub fn folder_ref(&self, id: &str) -> FolderRef {
+        let folders = self.client().config().unwrap().folders;
+        let path = folders.into_iter().find(|it| it.id == id).unwrap().path;
+        FolderRef { syncthing: self.id(), id: id.into(), path }
+    }
+
     fn key(&self) -> String {
         let xml = std::fs::read_to_string(self.home().join("config.xml")).unwrap();
         let start = xml.find("<apikey>").unwrap() + "<apikey>".len();
@@ -195,10 +206,16 @@ impl Syncthing {
 
     /// A folder is also idle before its first scan, so that has to be over too.
     pub fn wait_idle(&self) {
-        wait_for("a scanned and idle folder", || {
-            self.was_scanned()
-                && self.client().folder_status("f").is_ok_and(|status| status.state == "idle")
-        });
+        wait_until(
+            "a scanned and idle folder",
+            || {
+                (
+                    self.was_scanned(),
+                    self.client().folder_status("f").map(|it| (it.state, it.error)),
+                )
+            },
+            |(scanned, status)| *scanned && status.as_ref().is_ok_and(|it| it.0 == "idle"),
+        );
     }
 
     fn was_scanned(&self) -> bool {
@@ -246,10 +263,24 @@ impl Drop for Syncthing {
     }
 }
 
-pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+pub fn wait_for(what: &str, done: impl FnMut() -> bool) {
+    wait_until(what, done, |done| *done);
+}
+
+/// Waits until `done` accepts what `look` returns, and says at a timeout what that was.
+pub fn wait_until<T: std::fmt::Debug>(
+    what: &str,
+    mut look: impl FnMut() -> T,
+    done: impl Fn(&T) -> bool,
+) {
     let started = Instant::now();
-    while !done() {
-        assert!(started.elapsed() < Duration::from_secs(60), "timeout: waiting for {what}");
+    loop {
+        let seen = look();
+        if done(&seen) {
+            return;
+        }
+        let is_late = started.elapsed() > Duration::from_secs(60);
+        assert!(!is_late, "timeout: waiting for {what}, last seen {seen:?}");
         std::thread::sleep(Duration::from_millis(100));
     }
 }

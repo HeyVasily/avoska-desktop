@@ -310,7 +310,7 @@ mod tests {
         assert_eq!(banner(&state).kind, BannerKind::Receiving);
 
         for device in ["A", "B"] {
-            apply(&mut state, "DevicePaused", json!({"device": device}));
+            state.devices.get_mut(device).unwrap().paused = true;
         }
         assert_eq!(banner(&state).kind, BannerKind::Paused);
         apply(&mut state, "StateChanged", json!({"folder": "b", "to": "error", "error": "gone"}));

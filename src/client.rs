@@ -74,6 +74,22 @@ pub struct Client {
     key: ApiKey,
 }
 
+/// The client and the own ID of the Syncthing that answers it. They stay together, so that nothing
+/// that is known about one Syncthing is used for another after a new connection.
+#[derive(Clone)]
+pub struct Session {
+    pub client: Client,
+    pub own_id: String,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
 impl Client {
     pub fn new(endpoint: &Endpoint) -> Self {
         let agent = ureq::Agent::new_with_config(

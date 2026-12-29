@@ -2,7 +2,6 @@
 
 mod common;
 
-use avoska_desktop::client::Client;
 use avoska_desktop::events::{Ctl, Notice, Watcher};
 use avoska_desktop::local::Local;
 use avoska_desktop::locate::Locator;
@@ -190,15 +189,6 @@ fn resume_leaves_a_pause_of_the_user_alone() {
     assert_eq!(action(&running), PauseAction::Pause);
     let record = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
     assert!(!record.contains(&two), "{record}");
-
-    // Resumed and paused again before the application looks at the configuration.
-    assert_eq!(command(&running, Command::Pause), Ok(()));
-    assert_eq!(action(&running), PauseAction::Resume);
-    running.in_one_batch(&one, || {
-        set(&two, false);
-        set(&two, true);
-    });
-    wait_for("the pause of the user", || action(&running) == PauseAction::None);
 }
 
 /// The file says that a device is paused here which is not or not any more.
@@ -327,8 +317,7 @@ fn a_selection_is_only_written_for_the_folder_it_was_made_for() {
     one.add_folder(&[]);
     let running = watch(&one);
     running.wait_conn(ConnState::Connected);
-    let path = running.shared.state().folders["f"].path.clone();
-    let folder = FolderRef { syncthing: one.id(), id: "f".into(), path };
+    let folder = one.folder_ref("f");
     let apply = |folder: FolderRef| {
         let mut rules = Rules::default();
         rules.set("a", false);
@@ -387,6 +376,6 @@ fn browsing_a_paused_folder_fails_without_breaking_the_connection() {
     let running = watch(&syncthing);
     running.wait_conn(ConnState::Connected);
     running.wait_folder(FolderState::Paused);
-    let client: Client = running.shared.client().unwrap();
+    let client = running.shared.client().unwrap();
     assert!(!client.browse("f", "").unwrap_err().is_disconnect());
 }

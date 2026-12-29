@@ -57,16 +57,18 @@ class App:
     """The application under test and its state log."""
 
     def __init__(self, binary, home, output, name, env, args=(), more_env=None, instance="e2e"):
+        # Two files: in one, a message can end up in the middle of a line of the state log.
         self.log = Path(output) / f"{name}.log"
+        self.errors = Path(output) / f"{name}-errors.log"
         # The labels that the checks look for must not depend on the language of the machine. None
         # removes a variable.
         given = {**env, "AVOSKA_STATE_LOG": "1", "RUST_BACKTRACE": "1", "AVOSKA_LANGUAGE": "en", **(more_env or {})}
         self.env = {name: value for name, value in given.items() if value is not None}
         self.options = ["--syncthing-home", str(home), "--instance", instance]
         self.binary = str(binary)
-        with open(self.log, "wb") as log:
+        with open(self.log, "wb") as log, open(self.errors, "wb") as errors:
             self.process = subprocess.Popen([self.binary, *self.options, *args], env=self.env, stdout=log,
-                                            stderr=subprocess.STDOUT)
+                                            stderr=errors)
 
     def second(self, *args):
         """Runs the application again with the same instance name."""
@@ -74,11 +76,11 @@ class App:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def output(self):
-        return self.log.read_text(encoding="utf-8", errors="replace")
+        return "".join(path.read_text(encoding="utf-8", errors="replace") for path in (self.errors, self.log))
 
     def events(self, kind=None):
         # The last line can be incomplete.
-        lines = self.output().split("\n")[:-1]
+        lines = self.log.read_text(encoding="utf-8", errors="replace").split("\n")[:-1]
         events = [json.loads(line) for line in lines if line.startswith("{")]
         return [event for event in events if kind in (None, event["event"])]
 
@@ -192,15 +194,6 @@ class Desktop:
         user32.SetForegroundWindow(wintypes.HWND(window))
         time.sleep(0.3)
         assert user32.GetForegroundWindow() == window, "cannot bring the window to the front"
-
-    def fill_screen(self, app):
-        """The window opens in its usual size also when the screen is smaller. Then a part of it is
-        outside, where no change can be seen."""
-        import ctypes
-        from ctypes import wintypes
-        window = wait_for("the window", lambda: self.window(app))
-        ctypes.windll.user32.ShowWindow(wintypes.HWND(window), 3)  # SW_MAXIMIZE
-        time.sleep(1)
 
     def close(self, app):
         """What a click on the close button of the window does. Needs no focus."""

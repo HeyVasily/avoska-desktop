@@ -248,6 +248,33 @@ fn changes_are_dropped_with_the_folder() {
     drops_the_changes(|state| drop(state.folders.remove("f")));
 }
 
+/// The folder goes away while a selection of it is being saved. Returns what the window says.
+fn goes_away_while_applying(change: impl FnOnce(&Test)) -> SharedString {
+    let test = open(vec![file("a"), file("b")], unlocked());
+    test.element("a").invoke_accessible_default_action();
+    test.element("Apply").invoke_accessible_default_action();
+    let FileCommand::Apply { folder, rules, .. } = test.command() else { panic!("not applied") };
+    change(&test);
+    test.shared.state().folders.get_mut("f").unwrap().path = "/other".into();
+    test.ui.on_notice(Notice::Changed);
+    let selection = Selection { rules, ..unlocked() };
+    test.ui.on_reply(Reply::Applied { folder, selection, error: None });
+    test.data().get_message()
+}
+
+#[test]
+fn a_change_made_while_applying_is_reported_when_the_folder_goes_away() {
+    let message = goes_away_while_applying(|test| {
+        test.element("b").invoke_accessible_default_action();
+    });
+    assert!(message.contains("was not applied"), "{message}");
+}
+
+#[test]
+fn nothing_is_reported_as_lost_when_all_was_applied() {
+    assert_eq!(goes_away_while_applying(|_| {}), "");
+}
+
 #[test]
 fn names_of_files_are_shown_on_one_line_and_requested_as_they_are() {
     let test = open(vec![dir("a\nb\u{202e}c")], unlocked());

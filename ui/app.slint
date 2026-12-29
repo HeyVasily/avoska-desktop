@@ -413,8 +413,10 @@ export component AppWindow inherits Window {
     icon: @image-url("icons/app.png");
     preferred-width: 1120px;
     preferred-height: 720px;
-    min-width: 800px;
-    min-height: 560px;
+    min-width: root.smallest-width;
+    min-height: root.smallest-height;
+    out property <length> smallest-width: 800px;
+    out property <length> smallest-height: 560px;
     default-font-size: 14px;
     background: Theme.base;
 

@@ -138,15 +138,21 @@ impl Ui {
     /// Changes are only for the directory that the user has seen.
     fn drop_edits(&self) {
         let is_gone = |folder: &FolderRef| self.folder_ref(&folder.id).as_ref() != Some(folder);
-        let gone: Vec<_> =
-            self.files.edits.borrow_mut().extract_if(|it, _| is_gone(it)).map(|it| it.0).collect();
+        let gone: Vec<_> = self.files.edits.borrow_mut().extract_if(|it, _| is_gone(it)).collect();
         if gone.is_empty() {
             return;
         }
-        // Of one that is being saved the answer will tell.
-        let applying = self.files.applying.borrow().as_ref().map(|it| it.0.clone());
-        let lost: Vec<_> =
-            gone.iter().filter(|it| Some(*it) != applying.as_ref()).map(|it| &*it.path).collect();
+        // Of what is being saved the answer will tell, but not of a change that was made since.
+        let applying = self.files.applying.borrow();
+        let is_saving = |folder: &FolderRef, edit: &Edit| {
+            applying.as_ref().is_some_and(|(it, rules)| it == folder && *rules == edit.rules)
+        };
+        let lost: Vec<_> = gone
+            .iter()
+            .filter(|(folder, edit)| !is_saving(folder, edit))
+            .map(|(folder, _)| &*folder.path)
+            .collect();
+        drop(applying);
         if !lost.is_empty() {
             self.show_problem(&Problem::new(Msg::FolderReplaced, lost.join(", ")));
         }
