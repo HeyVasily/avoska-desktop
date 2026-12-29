@@ -127,6 +127,8 @@ pub enum Effect {
 pub struct AppState {
     pub conn: Conn,
     pub conn_text: String,
+    /// Counts the connections, so that a reconnect is noticed also after the window was hidden.
+    pub connects: u64,
     pub my_id: String,
     pub version: SystemVersion,
     pub folders: BTreeMap<String, Folder>,

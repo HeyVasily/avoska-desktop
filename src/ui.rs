@@ -26,6 +26,9 @@ struct Edit {
     rules: Rules,
 }
 
+/// The number of the connection, and what Syncthing knew in the folder.
+type Stamp = (u64, (u64, u64));
+
 pub struct Ui {
     pub window: AppWindow,
     tray: RefCell<Option<Tray>>,
@@ -42,11 +45,12 @@ pub struct Ui {
     edits: RefCell<HashMap<String, Edit>>,
     /// The folder and the rules that are being saved.
     applying: RefCell<Option<(String, Rules)>>,
-    /// The content of the folder when its top level was requested.
-    root_stamp: Cell<Option<(u64, u64)>>,
+    /// The connection and the content of the folder when its top level was requested.
+    root_stamp: Cell<Option<Stamp>>,
     /// The selection was saved since the folder was paused.
     saved_in_pause: Cell<bool>,
-    was_connected: Cell<bool>,
+    /// The connection that the window has last seen.
+    seen_connect: Cell<u64>,
 }
 
 thread_local! {
@@ -87,7 +91,7 @@ impl Ui {
             applying: RefCell::default(),
             root_stamp: Cell::default(),
             saved_in_pause: Cell::default(),
-            was_connected: Cell::default(),
+            seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
         let window = &ui.window;
@@ -292,7 +296,7 @@ impl Ui {
     pub fn refresh(&self) {
         let window = &self.window;
         let edits = self.edits.borrow();
-        let (folders, devices, connected) = {
+        let (folders, devices, connected, connects) = {
             let state = self.shared.state();
             window.set_connection(conn_state(state.conn));
             window.set_connection_title(conn_label(state.conn).into());
@@ -303,13 +307,13 @@ impl Ui {
             window.set_paused(tray.paused);
             window.set_status(tray.text.into());
             let folders = folder_rows(&state, |id| edits.contains_key(id));
-            (folders, device_rows(&state), state.conn == Conn::Connected)
+            (folders, device_rows(&state), state.conn == Conn::Connected, state.connects)
         };
         drop(edits);
         update_rows(&self.folders, folders);
         update_rows(&self.devices, devices);
-        let reconnected = connected && !self.was_connected.replace(connected);
         if connected {
+            let reconnected = self.seen_connect.replace(connects) != connects;
             self.follow_current_folder(reconnected);
             self.fill_empty_tree();
         }
@@ -328,7 +332,7 @@ impl Ui {
                     if paused != was_paused {
                         self.select_folder(&id);
                     } else if reconnected && !paused {
-                        self.send(Command::LoadIgnores { folder: id });
+                        self.reload_tree();
                     }
                 }
                 None => {
@@ -356,12 +360,14 @@ impl Ui {
                 if !is_current(&folder) {
                     return;
                 }
-                if let Err(error) = &entries {
-                    self.window.set_message(error.as_str().into());
-                }
+                let error = entries.as_ref().err().cloned();
                 let current = self.window.get_current_row().max(0) as usize;
                 if let Some(row) = self.tree.loaded(request, entries.map_err(drop), current) {
                     self.window.set_current_row(row as i32);
+                    // The error of a directory that is gone or closed by now is of no interest.
+                    if let Some(error) = error {
+                        self.window.set_message(error.into());
+                    }
                 }
                 self.show_placeholder();
                 self.log_tree();
@@ -481,7 +487,7 @@ impl Ui {
         let locked = selection.locked.is_some();
         if self.is_paused() {
             // Syncthing cannot list a paused folder; it is loaded when it is resumed.
-        } else if self.tree.is_open() {
+        } else if self.tree.is_started() {
             self.tree.set_rules(rules, selection.escape, locked);
         } else {
             let load = self.tree.start(rules, selection.escape, locked);
@@ -501,29 +507,31 @@ impl Ui {
         }
     }
 
-    fn content_stamp(&self, folder: &str) -> Option<(u64, u64)> {
-        self.shared.state().folders.get(folder).map(Folder::content_stamp)
+    fn content_stamp(&self, folder: &str) -> Option<Stamp> {
+        let state = self.shared.state();
+        state.folders.get(folder).map(|folder| (state.connects, folder.content_stamp()))
     }
 
-    /// The top level is loaded only once, so it can be empty although the folder has content by
-    /// now, for example after the first scan. Asks once for every change of the content.
+    /// An empty top level can have content by now, for example after the first scan, and a failed
+    /// one can work again. Asks once for every change of the content or the connection.
     fn fill_empty_tree(&self) {
         let Some(folder) = self.current_folder() else { return };
         if (self.tree.root_is_empty() || self.tree.root_has_failed())
+            && !self.tree.is_reloading()
             && self.content_stamp(&folder) != self.root_stamp.get()
         {
             self.reload_tree();
         }
     }
 
-    /// Loads the top level and the ignore file again. Open directories stay open.
+    /// Loads the ignore file and all that is open in the tree again. Open directories stay open.
     fn reload_tree(&self) {
         let Some(folder) = self.current_folder().filter(|_| !self.is_paused()) else { return };
-        if let Some(load) = self.tree.reload() {
-            self.send(Command::LoadIgnores { folder });
+        self.send(Command::LoadIgnores { folder });
+        for load in self.tree.reload() {
             self.browse(Some(load));
-            self.show_placeholder();
         }
+        self.show_placeholder();
     }
 
     fn is_paused(&self) -> bool {

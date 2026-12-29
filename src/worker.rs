@@ -184,7 +184,7 @@ fn read(client: &Client, windows: bool, folder: &str) -> Result<(Vec<String>, Ig
         return Err(format!("The ignore file of this folder has an error: {error}"));
     }
     if answer.ignore.is_none() && answer.expanded.is_none() {
-        check_no_ignore_file(&config)?;
+        check_no_ignore_file(client, &config)?;
     }
     let lines = answer.ignore.unwrap_or_default();
     let file = IgnoreFile::parse(&lines, windows).map_err(|_| {
@@ -198,13 +198,14 @@ fn read(client: &Client, windows: bool, folder: &str) -> Result<(Vec<String>, Ig
 /// Syncthing says that there is no ignore file. It says the same when the whole folder is
 /// missing, for example with its disk, and when the file is a link to nowhere. Writing would
 /// then create or replace something that nobody has read, so this looks at the disk.
-fn check_no_ignore_file(config: &FolderConfig) -> Result<(), String> {
-    let root = match (
-        config.path.strip_prefix('~').and_then(|rest| rest.strip_prefix(std::path::is_separator)),
-        std::env::home_dir(),
-    ) {
-        (Some(rest), Some(home)) => home.join(rest),
-        _ => config.path.as_str().into(),
+fn check_no_ignore_file(client: &Client, config: &FolderConfig) -> Result<(), String> {
+    let path = config.path.as_str();
+    let root = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
+            let home = client.system_status().map_err(text)?.tilde;
+            std::path::Path::new(&home).join(rest.trim_start_matches(std::path::is_separator))
+        }
+        _ => path.into(),
     };
     if root.join(&config.marker_name).symlink_metadata().is_err() {
         return Err("The folder or its marker was not found on this computer, so its ignore \

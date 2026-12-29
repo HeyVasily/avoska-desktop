@@ -107,6 +107,23 @@ fn a_missing_folder_is_locked_and_not_created() {
 
 #[cfg(unix)]
 #[test]
+fn a_folder_in_the_home_directory_can_be_used() {
+    let mut syncthing = Syncthing::stopped();
+    // `~` is the home of Syncthing, whatever the application takes for its own.
+    syncthing.run_with(&[("HOME", syncthing.dir.path().as_os_str().to_owned())]);
+    for (path, id) in [("~", "f"), ("~/sub", "sub")] {
+        let folder = serde_json::json!({
+            "id": id, "path": path, "type": "sendreceive", "fsWatcherEnabled": false,
+        });
+        syncthing.request("POST", "/rest/config/folders", folder);
+        wait_for("the folder", || syncthing.client().folder_status(id).is_ok());
+        assert_eq!(syncthing.client().ignores(id).unwrap().ignore, None);
+        load_selection(&syncthing.client(), WINDOWS, id).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_to_a_missing_ignore_file_is_locked() {
     let syncthing = Syncthing::start();
     syncthing.add_folder(&[]);

@@ -48,6 +48,9 @@ pub struct DeviceConfig {
 pub struct SystemStatus {
     #[serde(rename = "myID")]
     pub my_id: String,
+    /// The home directory that `~` in the path of a folder stands for.
+    #[serde(default)]
+    pub tilde: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

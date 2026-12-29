@@ -68,6 +68,15 @@ impl Test {
         self.ui.on_reply(Reply::Browsed { folder, request, entries: Ok(entries) });
     }
 
+    fn fail(&self, expected: &str) {
+        let Command::Browse { folder, prefix, request } = self.command() else {
+            panic!("not a request for a directory")
+        };
+        assert_eq!(prefix, expected);
+        let entries = Err("no answer".into());
+        self.ui.on_reply(Reply::Browsed { folder, request, entries });
+    }
+
     fn key(&self, key: impl Into<SharedString>) {
         let text = key.into();
         let window = self.ui.window.window();
@@ -252,11 +261,7 @@ fn a_failed_top_level_can_be_loaded_again() {
     let test = open(vec![], unlocked());
     content_changed(&test, 1);
     test.command();
-    let fail = |test: &Test| {
-        let Command::Browse { folder, request, .. } = test.command() else { panic!() };
-        test.ui.on_reply(Reply::Browsed { folder, request, entries: Err("no answer".into()) });
-    };
-    fail(&test);
+    test.fail("");
     assert_eq!(test.ui.window.get_tree_placeholder(), "This folder is empty.");
 
     test.shared.state().folders.get_mut("f").unwrap().paused = true;
@@ -265,12 +270,83 @@ fn a_failed_top_level_can_be_loaded_again() {
     test.ui.on_notice(Notice::Changed);
     test.command();
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
-    fail(&test);
+    test.fail("");
     assert_eq!(test.ui.window.get_tree_placeholder(), "The content could not be loaded.");
     test.element("Refresh the files").invoke_accessible_default_action();
     test.command();
+    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
     test.answer("", vec![file("a")]);
     assert_eq!(test.names(), ["a"]);
+    assert!(test.commands.try_recv().is_err(), "the top level was requested twice");
+}
+
+#[test]
+fn refresh_retries_a_failed_directory() {
+    let test = open(vec![dir("d"), dir("closed")], unlocked());
+    test.element("d").invoke_accessible_expand_action();
+    test.fail("d");
+    test.element("Refresh the files").invoke_accessible_default_action();
+    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    test.answer("", vec![dir("d"), dir("closed")]);
+    test.answer("d", vec![file("in")]);
+    assert_eq!(test.names(), ["d", "in", "closed"]);
+    assert!(test.commands.try_recv().is_err(), "a closed directory is not loaded");
+}
+
+#[test]
+fn a_directory_closed_during_a_refresh_stays_closed() {
+    let test = open(vec![dir("d")], unlocked());
+    test.element("d").invoke_accessible_expand_action();
+    test.answer("d", vec![file("in")]);
+    test.element("Refresh the files").invoke_accessible_default_action();
+    test.element("d").invoke_accessible_expand_action();
+    test.command();
+    test.answer("", vec![dir("d")]);
+    test.answer("d", vec![file("in")]);
+    assert_eq!(test.names(), ["d"]);
+}
+
+#[test]
+fn a_top_level_that_failed_across_a_reconnect_is_loaded_again() {
+    let test = open(vec![], unlocked());
+    content_changed(&test, 1);
+    test.command();
+    // The connection is back before the failure is known.
+    test.shared.state().connects += 1;
+    test.ui.on_notice(Notice::Changed);
+    test.fail("");
+    let left: Vec<Command> = test.commands.try_iter().collect();
+    let browses = left.iter().filter(|command| matches!(command, Command::Browse { .. })).count();
+    assert_eq!(browses, 1, "the retry");
+}
+
+#[test]
+fn every_reconnect_loads_the_folder_again() {
+    let test = open(vec![file("a")], unlocked());
+    let reconnect = || {
+        test.shared.state().conn = Conn::NotRunning;
+        test.ui.on_notice(Notice::Changed);
+        let mut state = test.shared.state();
+        state.conn = Conn::Connected;
+        state.connects += 1;
+        drop(state);
+        test.ui.on_notice(Notice::Changed);
+    };
+    for name in ["b", "c"] {
+        reconnect();
+        assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+        test.answer("", vec![file(name)]);
+        assert_eq!(test.names(), [name]);
+    }
+    test.ui.on_notice(Notice::Changed);
+    assert!(test.commands.try_recv().is_err(), "the same connection");
+
+    // While the window is hidden nothing is loaded, but the reconnect is not forgotten.
+    test.shared.set_visible(false);
+    reconnect();
+    assert!(test.commands.try_recv().is_err());
+    test.ui.show();
+    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
 }
 
 #[test]
@@ -286,7 +362,11 @@ fn refresh_keeps_open_directories_and_changes() {
     assert_eq!(test.names(), ["d", "in", "gone", "old", "x"], "shown until the answer comes");
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
     test.answer("", vec![dir("d"), dir("new"), file("x")]);
-    assert_eq!(test.names(), ["d", "in", "new", "x"]);
+    test.answer("d", vec![file("added"), file("in")]);
+    // This directory is gone, so nobody has to know that it cannot be loaded.
+    test.fail("gone");
+    assert_eq!(test.ui.window.get_message(), "");
+    assert_eq!(test.names(), ["d", "added", "in", "new", "x"]);
     assert_eq!(test.element("in").accessible_checked(), Some(false));
     assert!(test.ui.window.get_selection_dirty());
 }

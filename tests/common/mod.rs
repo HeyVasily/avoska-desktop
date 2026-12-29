@@ -90,12 +90,17 @@ impl Syncthing {
     }
 
     pub fn run(&mut self) {
+        self.run_with(&[]);
+    }
+
+    pub fn run_with(&mut self, env: &[(&str, std::ffi::OsString)]) {
         let mut command = Command::new(binary());
         command
             .args(["serve", "--no-browser", "--no-restart", "--no-upgrade", "--home"])
             .arg(self.home())
             // Only the inner process, without the monitor: there is one process to stop.
             .env("STMONITORED", "yes")
+            .envs(env.iter().cloned())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         self.child = Some(command.spawn().unwrap());

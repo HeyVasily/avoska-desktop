@@ -46,8 +46,8 @@ struct Inner {
     escape: char,
     /// Why the checkboxes are disabled.
     read_only: bool,
-    /// Loads the top level again while the old one is still shown.
-    root_request: Option<u64>,
+    /// Requests for directories that stay as they are until the answer comes.
+    reloads: HashMap<u64, NodeId>,
 }
 
 #[derive(Default)]
@@ -82,13 +82,18 @@ impl Inner {
     /// Frees everything below the node and marks it with `content`.
     fn close(&mut self, id: NodeId, content: Content) {
         let old = std::mem::replace(&mut self.nodes[id as usize].content, content);
+        self.reloads.retain(|_, reloading| *reloading != id);
         let mut pending = vec![old];
         while let Some(content) = pending.pop() {
             let Content::Open(children) = content else { continue };
             for child in children {
                 let node = &mut self.nodes[child as usize];
                 node.name = Box::default();
-                pending.push(std::mem::replace(&mut node.content, Content::File));
+                let content = std::mem::replace(&mut node.content, Content::File);
+                if matches!(content, Content::Open(_)) {
+                    self.reloads.retain(|_, reloading| *reloading != child);
+                }
+                pending.push(content);
                 self.free.push(child);
             }
         }
@@ -104,7 +109,7 @@ impl Inner {
     }
 
     /// Fills the directory. An entry that was there before keeps its node, and with it what is
-    /// open below; only the top level is ever loaded again while it is shown.
+    /// open below.
     fn open(&mut self, id: NodeId, entries: Vec<BrowseEntry>) {
         let depth = if id == ROOT { 0 } else { self.nodes[id as usize].depth + 1 };
         let missing = self.missing(id, &entries);
@@ -233,21 +238,44 @@ impl Tree {
         Load { prefix: String::new(), request: self.requests.get() }
     }
 
-    /// Loads the top level again. What is shown stays until the answer is there. None when the
-    /// folder was not started or a request is under way.
-    pub fn reload(&self) -> Option<Load> {
+    /// Loads the top level and all open directories again, and those that could not be loaded.
+    /// What is shown stays until the answers are there. Nothing while such requests are under way.
+    pub fn reload(&self) -> Vec<Load> {
+        if !self.is_started() || self.is_reloading() {
+            return Vec::new();
+        }
         let mut inner = self.inner.borrow_mut();
-        let root = inner.nodes.first()?;
-        if inner.root_request.is_some() || matches!(root.content, Content::Loading(_)) {
-            return None;
+        let ids: Vec<NodeId> = std::iter::once(ROOT).chain(inner.rows.iter().copied()).collect();
+        let mut loads = Vec::new();
+        for id in ids {
+            let node = &inner.nodes[id as usize];
+            let failed = matches!(node.content, Content::Failed);
+            if node.only_rule || !(failed || matches!(node.content, Content::Open(_))) {
+                continue;
+            }
+            let request = self.next_request();
+            if failed {
+                inner.nodes[id as usize].content = Content::Loading(request);
+            } else {
+                inner.reloads.insert(request, id);
+            }
+            loads.push(Load { prefix: inner.path(id), request });
         }
-        let request = self.next_request();
-        if matches!(root.content, Content::Failed) {
-            inner.nodes[ROOT as usize].content = Content::Loading(request);
-        } else {
-            inner.root_request = Some(request);
-        }
-        Some(Load { prefix: String::new(), request })
+        drop(inner);
+        self.notify.reset();
+        loads
+    }
+
+    /// Whether a folder is shown, in whatever state its top level is.
+    pub fn is_started(&self) -> bool {
+        !self.inner.borrow().nodes.is_empty()
+    }
+
+    /// Whether the top level is being loaded or anything is being loaded again.
+    pub fn is_reloading(&self) -> bool {
+        let inner = self.inner.borrow();
+        let root = inner.nodes.first().map(|root| &root.content);
+        !inner.reloads.is_empty() || matches!(root, Some(Content::Loading(_)))
     }
 
     /// Whether the top level was loaded and Syncthing knew nothing in it.
@@ -310,11 +338,9 @@ impl Tree {
         let mut inner = self.inner.borrow_mut();
         let waiting =
             |node: &Node| matches!(node.content, Content::Loading(number) if number == request);
-        let id = if inner.root_request == Some(request) {
-            inner.root_request = None;
-            ROOT
-        } else {
-            inner.nodes.iter().position(waiting)? as NodeId
+        let id = match inner.reloads.remove(&request) {
+            Some(id) => id,
+            None => inner.nodes.iter().position(waiting)? as NodeId,
         };
         let current_node = inner.rows.get(current).copied();
         match answer {

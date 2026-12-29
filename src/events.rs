@@ -229,6 +229,7 @@ impl Watcher {
         self.shared.set_client(Some(client.clone()));
         let mut state = self.shared.state();
         state.conn = Conn::Connected;
+        state.connects += 1;
         state.conn_text.clear();
         Ok(cursor)
     }
