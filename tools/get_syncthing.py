@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Download the pinned Syncthing release for the tests into target/syncthing/<version>/."""
+"""Download the pinned Syncthing releases for the tests into target/syncthing/<version>/.
+
+`version` in syncthing-version.json is the one that the application controls. The other device of
+the compatibility checks runs that one and each of `older_versions`."""
 import hashlib
 import io
 import json
@@ -18,8 +21,12 @@ def pinned():
     return json.loads((ROOT / "tools/syncthing-version.json").read_text(encoding="utf-8"))
 
 
-def installed_path():
-    return ROOT / "target/syncthing" / pinned()["version"] / EXE
+def versions():
+    return [pinned()["version"], *pinned()["older_versions"]]
+
+
+def installed_path(version=None):
+    return ROOT / "target/syncthing" / (version or pinned()["version"]) / EXE
 
 
 def read_executable(archive_name, archive):
@@ -33,14 +40,14 @@ def read_executable(archive_name, archive):
         return files.extractfile(name).read()
 
 
-def main():
-    target = installed_path()
+def install(version):
+    target = installed_path(version)
     if target.is_file():
         print(target)
         return
     release = pinned()
-    asset = release["assets"][f"{sys.platform}-{platform.machine().lower()}"]
-    url = f"{release['url']}/{release['version']}/{asset['name']}"
+    asset = release["assets"][version][f"{sys.platform}-{platform.machine().lower()}"]
+    url = f"{release['url']}/{version}/{asset['name']}"
     with urllib.request.urlopen(url, timeout=120) as answer:
         archive = answer.read()
     digest = hashlib.sha256(archive).hexdigest()
@@ -56,4 +63,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for wanted in versions():
+        install(wanted)

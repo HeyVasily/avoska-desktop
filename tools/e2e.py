@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end checks and measurements of the built application against a real Syncthing.
 
-  e2e.py --suite checks    behaviour: window, tray, keyboard, clipboard, accessibility, ...
+  e2e.py --suite checks    behaviour: window, tray, keyboard, clipboard, accessibility, syncing, ...
   e2e.py --suite measure   processor time, memory and the 200 000-file tree
 
 Every check starts its own Syncthing in a temporary directory. On Linux it also starts its own
@@ -28,8 +28,11 @@ from types import SimpleNamespace
 
 import psutil
 
-from desktop import TOOLS, App, Blocked, Desktop, LinuxDesktop, macos_windows, native_elements, run, windows_tray_buttons
+from desktop import (TOOLS, App, Blocked, Desktop, LinuxDesktop, NoDesktop, macos_windows, native_elements, run,
+                     windows_tray_buttons)
 from mcp_client import Mcp
+from rest_checks import REST_CHECKS
+from sync_checks import SYNC_CHECKS
 from syncthing_fixture import Syncthing, connect, wait_for
 
 ROOT = TOOLS.parent
@@ -69,10 +72,11 @@ class Context:
         self.dir = Path(self.temporary.name)
         self.running = []
         self.apps = []
+        self.at_end = []
         self.result = {}
 
-    def syncthing(self, name="one", directory=None):
-        syncthing = Syncthing(directory or self.dir / name)
+    def syncthing(self, name="one", directory=None, version=None):
+        syncthing = Syncthing(directory or self.dir / name, version)
         self.running.append(syncthing)
         return syncthing.start()
 
@@ -143,6 +147,8 @@ class Context:
         keys = [syncthing.key for syncthing in self.running]
         for syncthing in self.running:
             syncthing.stop()
+        for task in self.at_end:
+            task()
         self.temporary.cleanup()
         for app in self.apps:
             text = app.output()
@@ -337,6 +343,13 @@ def connection_errors(test):
     config.write_text(good, encoding="utf-8")
     mcp.click("Retry")
     app.wait("ready", mark)
+
+
+# Checks of the files on two devices, see sync_checks.py. They look at the disk and reach the window
+# through the MCP server, so on Linux one of the two sessions is enough.
+CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland") for name, function in SYNC_CHECKS]
+# Checks without a window, see rest_checks.py. They belong to the suite `checks`.
+REST = [(name, function, lambda kind: True) for name, function in REST_CHECKS]
 
 
 # Checks of the plain build with real input
@@ -910,22 +923,28 @@ def middle_row(mcp):
 # The runner
 
 
+def open_desktop(kind, output, size):
+    if kind == "none":
+        return NoDesktop(output)
+    return LinuxDesktop(kind, output, size) if LINUX else Desktop(output)
+
+
 def run_checks(options, kind, results):
     output = Path(options.output) / options.suite / kind
     output.mkdir(parents=True, exist_ok=True)
     size = LARGE_SCREEN if options.scale != 1 else (1280, 800)
-    for name, function, only in CHECKS[options.suite]:
+    for name, function, only in REST if kind == "none" else CHECKS[options.suite]:
         if options.only and name not in options.only:
             continue
         if not only(kind):
-            print(f"SKIPPED  {kind:8} {name}: not made for this system")
+            print(f"SKIPPED  {kind:8} {name}: not made for this session")
             continue
         folder = output / name
         folder.mkdir(exist_ok=True)
         started = time.monotonic()
         status, reason, test, screen = "passed", None, None, None
         try:
-            with LinuxDesktop(kind, folder, size) if LINUX else Desktop(folder) as desktop:
+            with open_desktop(kind, folder, size) as desktop:
                 test = Context(options, desktop, folder, name)
                 screen = desktop.screen_size()
                 try:
@@ -955,7 +974,8 @@ def run_checks(options, kind, results):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--suite", choices=CHECKS, default="checks")
-    parser.add_argument("--session", choices=("x11", "wayland"), help="Linux only; the default is both")
+    parser.add_argument("--session", choices=("none", *(("x11", "wayland") if LINUX else (sys.platform,))),
+                        help="the default is all; `none` has the checks without a window")
     parser.add_argument("--only", nargs="+", help="names of checks")
     parser.add_argument("--app", type=Path, default=ROOT / "target/release" / EXE)
     parser.add_argument("--mcp-app", type=Path, default=ROOT / "target/e2e/release" / EXE)
@@ -968,7 +988,10 @@ def main():
     parser.add_argument("--big-folder", help="keep the big folders here and use them again")
     parser.add_argument("--scale", type=float, default=1, help="Linux only; another scale uses a 3840x2160 screen")
     options = parser.parse_args()
-    unknown = set(options.only or ()) - {name for name, *_ in CHECKS[options.suite]}
+    if options.session == "none" and options.suite != "checks":
+        parser.error("--session none belongs to the suite checks")
+    known = CHECKS[options.suite] + (REST if options.suite == "checks" else [])
+    unknown = set(options.only or ()) - {name for name, *_ in known}
     if unknown:
         parser.error(f"no such check in the suite {options.suite}: {', '.join(sorted(unknown))}")
     if options.scale != 1 and not LINUX:
@@ -977,6 +1000,8 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("terminated"))
     results = []
     kinds = [options.session] if options.session else ["x11", "wayland"] if LINUX else [sys.platform]
+    if options.suite == "checks" and not options.session:
+        kinds.insert(0, "none")
     for kind in kinds:
         run_checks(options, kind, results)
     report = {"system": platform.platform(), "processors": os.cpu_count(), "suite": options.suite,

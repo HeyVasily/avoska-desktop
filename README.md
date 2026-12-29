@@ -10,7 +10,8 @@ This is a prototype. It has no installer, and Syncthing has to be installed and 
 - Shows the folders, the devices and their sync state, in a window and in the tray.
 - Shows the files of a folder as a tree with checkboxes. An unchecked item stops syncing on this
   computer: it stays on the disk and on the other devices. If it is deleted elsewhere meanwhile,
-  checking it again brings it back as a conflict copy.
+  checking it again brings it back, under its own name or as a conflict copy. If it is changed on a
+  device with Syncthing 1.x, checking it again also keeps the old content as a conflict copy.
 - Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can
   start at login.
 
@@ -59,7 +60,7 @@ cargo build --release --locked
 The tests start their own Syncthing in temporary directories and never use an installed one.
 
 ```sh
-python3 tools/get_syncthing.py    # the pinned Syncthing, into target/
+python3 tools/get_syncthing.py    # the pinned versions of Syncthing, into target/
 cargo test --locked
 ```
 
@@ -71,10 +72,17 @@ SLINT_EMIT_DEBUG_INFO=1 cargo build --release --locked --features e2e-hooks,slin
 python3 tools/e2e.py --suite checks
 ```
 
-On Linux they run in their own X11 and Wayland sessions; `tools/ci_linux_packages.sh` lists the
-packages. On Windows and macOS they take over the desktop and the clipboard, so run them on a
-disposable machine. A check that the machine does not allow is reported as BLOCKED, and the run
-fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a reason.
+Some of them prove that a folder controlled through the window syncs with an unmodified Syncthing on
+another device. That device runs the same version as this one and then the last 1.x, both on loopback
+addresses only, and the files on the two sides are compared. `tools/sync_pair.py` has the two devices
+for new checks, `tools/sync_checks.py` the checks with the window. `tools/rest_checks.py` has checks
+without a window of what the application expects from Syncthing; `--session none` runs only them.
+
+On Linux the checks with a window run in their own X11 and Wayland sessions;
+`tools/ci_linux_packages.sh` lists the packages. On Windows and macOS they take over the desktop and
+the clipboard, so run them on a disposable machine. A check that the machine does not allow is
+reported as BLOCKED, and the run fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a
+reason.
 
 `--suite measure` measures processor time, memory and a folder with 200 000 files. It has its own
 workflow, because the files take Syncthing a long time; the label `measure` starts it for a pull
