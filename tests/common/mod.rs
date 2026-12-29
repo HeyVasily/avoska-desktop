@@ -181,10 +181,22 @@ impl Syncthing {
         self.wait_idle();
     }
 
+    /// A folder is also idle before its first scan, so that has to be over too.
     pub fn wait_idle(&self) {
-        wait_for("an idle folder", || {
-            self.client().folder_status("f").is_ok_and(|status| status.state == "idle")
+        wait_for("a scanned and idle folder", || {
+            self.was_scanned()
+                && self.client().folder_status("f").is_ok_and(|status| status.state == "idle")
         });
+    }
+
+    fn was_scanned(&self) -> bool {
+        let agent = ureq::Agent::new_with_defaults();
+        let url = format!("http://{}/rest/stats/folder", self.endpoint().addr);
+        let mut answer = agent.get(url).header("X-API-Key", self.key()).call().unwrap();
+        let text = answer.body_mut().read_to_string().unwrap();
+        let stats: Value = serde_json::from_str(&text).unwrap();
+        // The zero time of Go stands for never.
+        stats["f"]["lastScan"].as_str().is_some_and(|time| !time.starts_with("0001-"))
     }
 
     pub fn id(&self) -> String {

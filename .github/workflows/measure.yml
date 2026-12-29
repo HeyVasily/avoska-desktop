@@ -8,12 +8,16 @@ on:
         type: choice
         options: ['1', '3']
         default: '1'
+  # For a pull request: runs once each time the label `measure` is added.
+  pull_request:
+    types: [labeled]
 
 permissions:
   contents: read
 
 jobs:
   measure:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'measure'
     strategy:
       fail-fast: false
       matrix:
@@ -31,7 +35,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       PYTHON: ${{ matrix.python }}
       PYTHONUTF8: '1'
-      REPETITIONS: ${{ inputs.repetitions }}
+      REPETITIONS: ${{ inputs.repetitions || '1' }}
     defaults:
       run:
         shell: bash
@@ -54,6 +58,7 @@ jobs:
         run: '"$PYTHON" tools/get_syncthing.py'
       - run: cargo build --release --locked
       - name: Build with the test interface
+        id: build-mcp
         env:
           SLINT_EMIT_DEBUG_INFO: '1'
         run: cargo build --release --locked --features e2e-hooks,slint/mcp --target-dir target/e2e
@@ -66,7 +71,7 @@ jobs:
           exit "$failed"
       # Syncthing needs a long time to index the folders, so its throwaway home is kept with them.
       - name: Restore the big folders
-        if: always()
+        if: ${{ !cancelled() && steps.build-mcp.outcome == 'success' }}
         id: big
         uses: actions/cache/restore@v4
         with:
@@ -74,7 +79,7 @@ jobs:
           key: ${{ runner.os }}-big-v1-${{ hashFiles('tools/syncthing-version.json') }}
       - name: Folder with 200 000 files
         id: files
-        if: always()
+        if: ${{ !cancelled() && steps.build-mcp.outcome == 'success' }}
         run: '"$PYTHON" tools/e2e.py --suite measure --only big_folder --big-folder big --output out/big'
       - name: Save the big folders
         if: steps.files.outcome == 'success' && !cancelled() && steps.big.outputs.cache-hit != 'true'
@@ -84,7 +89,7 @@ jobs:
           key: ${{ steps.big.outputs.cache-primary-key }}
       # The other systems have no screen of this size.
       - name: Folder with 200 000 files on a 3840x2160 screen
-        if: always() && runner.os == 'Linux'
+        if: ${{ !cancelled() && steps.build-mcp.outcome == 'success' && runner.os == 'Linux' }}
         run: '"$PYTHON" tools/e2e.py --suite measure --only big_folder --big-folder big --scale 2 --output out/big-4k'
       - name: Nothing is left behind
         if: always()

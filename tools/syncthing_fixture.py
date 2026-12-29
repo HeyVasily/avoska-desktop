@@ -133,11 +133,18 @@ class Syncthing:
     def status(self, folder):
         return self.get("/rest/db/status", folder=folder)
 
+    def was_scanned(self, folder):
+        # The zero time of Go stands for never.
+        return not self.get("/rest/stats/folder")[folder]["lastScan"].startswith("0001-")
+
     def wait_idle(self, folder, seconds=60, complete=False):
+        """A folder is also idle before its first scan, so that has to be over too."""
         def idle():
+            if not self.was_scanned(folder):
+                return None
             status = self.status(folder)
             return status.get("state") == "idle" and (not complete or status["needTotalItems"] == 0) and status
-        return wait_for(f"folder {folder} to be idle", idle, seconds, 0.2)
+        return wait_for(f"folder {folder} to be scanned and idle", idle, seconds, 0.2)
 
     def scan(self, folder):
         try:

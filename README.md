@@ -74,8 +74,11 @@ python3 tools/e2e.py --suite checks
 On Linux they run in their own X11 and Wayland sessions; `tools/ci_linux_packages.sh` lists the
 packages. On Windows and macOS they take over the desktop and the clipboard, so run them on a
 disposable machine. A check that the machine does not allow is reported as BLOCKED, and the run
-fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a reason. `--suite measure` measures processor time, memory and a folder with 200 000
-files. It has its own workflow, because the files take Syncthing a long time.
+fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a reason.
+
+`--suite measure` measures processor time, memory and a folder with 200 000 files. It has its own
+workflow, because the files take Syncthing a long time; the label `measure` starts it for a pull
+request.
 
 ## License
 

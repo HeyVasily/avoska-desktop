@@ -39,11 +39,17 @@ def walk(node):
             yield from walk(child)
 
 
+def role(node):
+    name = node.get_role_name()
+    # The older at-spi2 of Ubuntu 24.04 (2.52) has another name for the same role.
+    return "button" if name == "push button" else name
+
+
 def describe(node):
     states = node.get_state_set()
     text = node.get_text_iface()
     return {
-        "role": node.get_role_name(),
+        "role": role(node),
         "name": node.get_name(),
         "description": node.get_description(),
         "states": [name for name in STATES if states.contains(getattr(Atspi.StateType, name.upper()))],
@@ -58,7 +64,7 @@ def events_during(task, seconds):
     def seen(event):
         source = event.source
         events.append({"type": event.type, "detail": event.detail1, "name": source.get_name() if source else None,
-                       "role": source.get_role_name() if source else None})
+                       "role": role(source) if source else None})
 
     listener = Atspi.EventListener.new(seen)
     for kind in ("object:state-changed", "object:active-descendant-changed", "object:children-changed", "focus"):

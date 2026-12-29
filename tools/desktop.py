@@ -109,6 +109,8 @@ class Desktop:
         self.env = dict(os.environ)
         if sys.platform == "darwin":
             self.env["HOME"] = self.home.name
+            # Every real home has it, and the autostart library creates only the directory below.
+            (Path(self.home.name) / "Library").mkdir()
 
     def __enter__(self):
         return self
@@ -255,7 +257,9 @@ def windows_tray_buttons():
 
 
 def native_elements(app, window):
-    """Roles, names and check states that the accessibility interface of Windows or macOS gives."""
+    """Roles, names and check states that the accessibility interface of Windows or macOS gives.
+
+    The first call can find a placeholder only: it makes the application build its elements."""
     if sys.platform == "win32":
         script = """
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -274,9 +278,14 @@ ConvertTo-Json -Compress @($all | ForEach-Object {
 const process = Application("System Events").processes.whose({{unixId: {app.process.pid}}})[0];
 const read = (element, name) => {{ try {{ return element[name](); }} catch (error) {{ return null; }} }};
 JSON.stringify(process.windows[0].entireContents().map(element => ({{
-    role: read(element, "role"), name: read(element, "description") || read(element, "name"),
-    enabled: read(element, "enabled"), checked: read(element, "value") }})));"""
-    return json.loads(osascript("-l", "JavaScript", "-e", script, timeout=90))
+    role: read(element, "role"), title: read(element, "title"), description: read(element, "description"),
+    help: read(element, "help"), enabled: read(element, "enabled"), checked: read(element, "value") }})));"""
+    elements = json.loads(osascript("-l", "JavaScript", "-e", script, timeout=90))
+    for element in elements:
+        # A text has its name in the value. The description falls back to the kind, such as "group".
+        names = (element["title"], element["checked"], element["description"])
+        element["name"] = next((name for name in names if name and isinstance(name, str)), None)
+    return elements
 
 
 def macos_windows(pid, layer, on_screen=False):

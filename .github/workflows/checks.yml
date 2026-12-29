@@ -60,12 +60,21 @@ jobs:
             ~/.cargo/registry
           key: ${{ runner.os }}-checks-v1-${{ hashFiles('Cargo.lock') }}
       - name: Download Syncthing
+        id: ready
         run: '"$PYTHON" tools/get_syncthing.py'
+      # From here on a failed step does not hide the results of the others; the job still fails.
       - run: cargo fmt --check
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
       - run: cargo clippy --all-targets --locked -- -D warnings
-      - run: cargo test --locked
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+      - run: cargo test --locked --no-fail-fast
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
       - run: cargo build --release --locked
+        id: build
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
       - name: Build with the test interface
+        id: build-mcp
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         env:
           SLINT_EMIT_DEBUG_INFO: '1'
         run: cargo build --release --locked --features e2e-hooks,slint/mcp --target-dir target/e2e
@@ -78,6 +87,7 @@ jobs:
             ~/.cargo/registry
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: End-to-end checks
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.build-mcp.outcome == 'success' }}
         run: '"$PYTHON" tools/e2e.py --suite checks'
       - name: Nothing is left behind
         if: always()

@@ -9,6 +9,7 @@ display, message bus and home; on Windows and macOS it uses the session of the m
 replaces the clipboard, so run it there on a disposable machine only.
 """
 import argparse
+import contextlib
 import json
 import os
 import platform
@@ -146,7 +147,9 @@ class Context:
         for app in self.apps:
             text = app.output()
             assert not any(key in text for key in keys), "the API key is in the output of the application"
-            assert str(self.dir) not in text, "a path is in the output of the application"
+            # The state log is JSON, which doubles the backslashes of Windows.
+            for path in (str(self.dir), json.dumps(str(self.dir))[1:-1]):
+                assert path not in text, "a path is in the output of the application"
             assert "panicked" not in text, "the application panicked"
         self.result["output"] = sorted({line for app in self.apps for line in app.noise()})[:20]
 
@@ -190,7 +193,7 @@ def selection_and_folders(test):
     ignore = test.dir / "files/.stignore"
     lines = ignore.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 3 and lines[1] == "/Documents/notes.txt", lines
-    one.wait_idle("family")
+    one.scan("family")  # with the new patterns
     for directory in ("files", "other"):
         assert (test.dir / directory / "Documents/notes.txt").exists(), "an unchecked file is gone"
     mark = app.mark()
@@ -565,10 +568,16 @@ def native_accessibility(test):
     """The same on Windows and macOS: names, and the check state of a row."""
     one, _two = test.small_folders()
     app = test.ready(one)
-    elements = native_elements(app, test.desktop.window(app))
+    deadline = time.monotonic() + 30
+    for reads in range(1, 100):
+        elements = native_elements(app, test.desktop.window(app))
+        names = {element["name"]: element for element in elements}
+        missing = {"Family archive", "Documents", "readme.txt", "Pause syncing", "Apply"} - set(names)
+        if not missing or time.monotonic() > deadline:
+            break
+        time.sleep(0.5)
+    test.result["reads"] = reads
     (test.output / f"{test.name}.json").write_text(json.dumps(elements, indent=1), encoding="utf-8")
-    names = {element["name"]: element for element in elements}
-    missing = {"Family archive", "Documents", "readme.txt", "Pause syncing", "Apply"} - set(names)
     assert not missing, f"not found: {missing}"
     assert names["Apply"]["enabled"] is False, names["Apply"]
     assert str(names["readme.txt"]["checked"]) in ("On", "1", "true", "True"), names["readme.txt"]
@@ -904,6 +913,10 @@ def run_checks(options, kind, results):
                 screen = desktop.screen_size()
                 try:
                     function(test)
+                except Exception:
+                    with contextlib.suppress(Exception):  # the first error is the one to report
+                        test.screenshot("failed")
+                    raise
                 finally:
                     test.close()
         except Blocked as error:
