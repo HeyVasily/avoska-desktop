@@ -78,7 +78,8 @@ fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a reason.
 
 `--suite measure` measures processor time, memory and a folder with 200 000 files. It has its own
 workflow, because the files take Syncthing a long time; the label `measure` starts it for a pull
-request.
+request, and `measure-4k` only its part on a 3840x2160 screen on Linux. The
+[results](docs/prototype-results.md) are in the repository.
 
 ## License
 

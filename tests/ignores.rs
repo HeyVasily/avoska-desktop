@@ -93,20 +93,27 @@ fn an_encrypted_folder_is_locked() {
 
 #[test]
 fn a_missing_folder_is_locked_and_not_created() {
-    let syncthing = Syncthing::start();
+    let assert_missing = |syncthing: &Syncthing| {
+        let known = syncthing.client().ignores("f").unwrap().ignore;
+        assert_eq!(known, None, "or this test is useless");
+        assert_locked(syncthing, None);
+    };
+    let mut syncthing = Syncthing::start();
     syncthing.write(".stignore", "*.tmp\n");
+    // Syncthing creates the directory of a folder again as long as it knows no file in it.
+    syncthing.write("a.txt", "text");
     syncthing.add_folder(&[]);
     let elsewhere = syncthing.dir.path().join("elsewhere");
-    // Windows refuses this while Syncthing reads something in the folder, as it does for a moment
-    // after the scan.
-    wait_for("the folder to be free", || {
-        std::fs::rename(syncthing.folder_path(), &elsewhere).is_ok()
-    });
-    assert_locked(&syncthing, None);
+    // As with a disk that is absent at the start. Syncthing 2.2.0 keeps the directory open after it
+    // has created the marker, so Windows does not allow this while it runs.
+    syncthing.stop();
+    std::fs::rename(syncthing.folder_path(), &elsewhere).unwrap();
+    syncthing.run();
+    assert_missing(&syncthing);
     assert!(!syncthing.folder_path().exists());
     // The mount point of a disk that is not there: a directory without the marker.
     std::fs::create_dir(syncthing.folder_path()).unwrap();
-    assert_locked(&syncthing, None);
+    assert_missing(&syncthing);
 }
 
 #[cfg(unix)]

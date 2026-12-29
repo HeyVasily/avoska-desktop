@@ -430,6 +430,7 @@ class LinuxDesktop(Desktop):
                 if not shutil.which("wlr-randr"):
                     raise Blocked("wlr-randr is not installed, it sets the size of the screen")
                 run(["wlr-randr", "--output", "HEADLESS-1", "--custom-mode", "{}x{}".format(*self.size)], self.env)
+                wait_for("the size of the screen", lambda: self.screen_size() == self.size)
         self.notifications = self.launch("notifications", ["/usr/bin/python3", str(TOOLS / "notify_sink.py")])
         wait_for("the notification service", lambda: "READY" in self.notifications.read_text())
         self.start_watcher()
@@ -496,6 +497,13 @@ class LinuxDesktop(Desktop):
         else:
             run(["wlrctl", "toplevel", "focus", f"title:{TITLE}"], self.env)
         time.sleep(0.2)
+
+    def fill_screen(self, app):
+        """Full screen on Wayland. SLINT_FULLSCREEN asks before the window is there, and labwc 0.7
+        of Ubuntu 24.04 does not follow that."""
+        wait_for("the window", lambda: self.window(app))
+        run(["wlrctl", "toplevel", "fullscreen", f"title:{TITLE}"], self.env)
+        time.sleep(0.5)
 
     def close(self, app):
         """What a click on the close button of the window does. Needs no focus."""

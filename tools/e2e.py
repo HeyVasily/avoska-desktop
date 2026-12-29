@@ -345,9 +345,10 @@ def connection_errors(test):
 @check("checks")
 def keyboard(test):
     one, _two = test.small_folders()
-    full = {"SLINT_FULLSCREEN": "1"} if test.desktop.kind == "wayland" else {}
-    app = test.ready(one, focus=True, more_env=full)
+    app = test.ready(one, focus=True)
     desktop = test.desktop
+    if desktop.kind == "wayland":
+        desktop.fill_screen(app)
     test.result["tabs_to_tree"] = focus_tree(desktop, app)
     steps = [("Down", "row", {"row": 1}), ("Up", "row", {"row": 0}), ("Right", "tree", {"rows": 6}),
              ("Down", "row", {"row": 1}), ("Down", "row", {"row": 2}), ("Down", "row", {"row": 3}),
@@ -829,7 +830,9 @@ def big_folder(test):
     if not any(folder["id"] == "flat" for folder in one.get("/rest/config/folders")):
         test.result["fixture_seconds"] = round(timed(lambda: make_big_folder(one, directory, options.files)) / 1000)
     wait_for_first_scan(one, ("tree", "flat"))
-    scale = {"SLINT_SCALE_FACTOR": str(options.scale), "SLINT_FULLSCREEN": "1"} if options.scale != 1 else {}
+    scale = {"SLINT_SCALE_FACTOR": str(options.scale)} if options.scale != 1 else {}
+    if scale and test.desktop.kind == "x11":
+        scale["SLINT_FULLSCREEN"] = "1"
     app, mcp = test.mcp_app(one, more_env=scale)
     app.wait("tree", seconds=120)
     def window_pixels():
@@ -839,7 +842,7 @@ def big_folder(test):
         with Image.open(path) as shot:
             return shot.size
     if options.scale != 1:
-        wait_for("the window to fill the 4K screen", lambda: window_pixels() == LARGE_SCREEN)
+        fill_large_screen(test.desktop, app, mcp, window_pixels)
     test.result["window_pixels"] = window_pixels()
     first = app.wait("browsed")
     test.result["start"] = {key: first[key] for key in ("entries", "request_ms")}
@@ -881,6 +884,19 @@ def big_folder(test):
     slow = {part: times for part, times in latencies.items() if times["max_ms"] >= LATENCY_MAX
             or part not in small and times["p99_ms"] >= LATENCY_P99}
     assert not slow, f"the window was not responsive: {slow}"
+
+
+def fill_large_screen(desktop, app, mcp, window_pixels):
+    if desktop.kind == "wayland":
+        desktop.fill_screen(app)
+    try:
+        wait_for("the window to fill the 4K screen", lambda: window_pixels() == LARGE_SCREEN)
+    except AssertionError as error:
+        state = {"window": window_pixels(), "screen": desktop.screen_size(),
+                 "properties": mcp.call("get_window_properties", windowHandle=mcp.window)}
+        if desktop.kind == "wayland":
+            state["compositor"] = run(["labwc", "--version"], desktop.env).strip()
+        raise AssertionError(f"{error}: {state}") from error
 
 
 def middle_row(mcp):
