@@ -2,8 +2,9 @@
 //! thread copies from it, and nobody holds its lock during I/O.
 
 use crate::client::Client;
+use crate::display;
 pub use crate::gen_ui::{CellState, ConnState, PauseAction, RowState, TrayKind};
-use crate::local::Local;
+use crate::local::{Local, Paused};
 use crate::problem::Problem;
 use crate::types::*;
 use serde::Deserialize;
@@ -46,6 +47,12 @@ pub struct Share {
 }
 
 impl Folder {
+    /// Whether anything can be known about the folder on the device. During a pause it can
+    /// change unnoticed.
+    fn is_active(&self, device: &str) -> bool {
+        !self.paused && self.shares.contains_key(device)
+    }
+
     pub fn state(&self) -> FolderState {
         if self.paused {
             return FolderState::Paused;
@@ -60,8 +67,17 @@ impl Folder {
         }
     }
 
-    pub fn percent(&self) -> i32 {
-        percent(self.status.global_bytes, self.status.need_bytes)
+    pub fn progress(&self) -> Progress {
+        Progress {
+            global: self.status.global_bytes,
+            bytes: self.status.need_bytes,
+            items: self.status.need_total_items,
+        }
+    }
+
+    /// What Syncthing says about a failure, for the window.
+    pub fn error(&self) -> String {
+        display::line(&self.status.error)
     }
 
     /// Differs when the content that Syncthing knows has changed.
@@ -72,7 +88,7 @@ impl Folder {
     fn failure(&self) -> Failure {
         Failure {
             folder: self.label.clone(),
-            error: self.status.error.clone(),
+            error: self.error(),
             failed_items: self.status.pull_errors,
         }
     }
@@ -96,29 +112,59 @@ impl Device {
     }
 }
 
-/// Rounded down, so that 100 % means that nothing is missing.
-pub fn percent(global: u64, need: u64) -> i32 {
-    if need == 0 || global == 0 {
-        return 100;
+/// How much of something is missing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    /// The bytes of all of it, and the missing ones.
+    pub global: u64,
+    pub bytes: u64,
+    /// Everything that is left to do: also deletions and empty files, which have no bytes.
+    pub items: u64,
+}
+
+impl Progress {
+    pub fn is_done(&self) -> bool {
+        self.bytes == 0 && self.items == 0
     }
-    (global.saturating_sub(need) as f64 / global as f64 * 100.0) as i32
+
+    /// 100 only when nothing is left to do.
+    pub fn percent(&self) -> i32 {
+        if self.is_done() {
+            100
+        } else if self.bytes == 0 {
+            // The number that Syncthing shows for deletions.
+            95
+        } else {
+            let there = self.global.saturating_sub(self.bytes);
+            (there as f64 / self.global.max(1) as f64 * 100.0) as i32
+        }
+    }
+}
+
+impl std::iter::Sum for Progress {
+    fn sum<I: Iterator<Item = Self>>(parts: I) -> Self {
+        parts.fold(Self::default(), |sum, it| Self {
+            global: sum.global + it.global,
+            bytes: sum.bytes + it.bytes,
+            items: sum.items + it.items,
+        })
+    }
 }
 
 /// What is known about one folder on one device.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cell {
     pub state: CellState,
-    /// There is no connection, so this is what was known last.
+    /// The device says nothing about the folder now, so this is what was known last.
     pub dim: bool,
-    /// Bytes of the folder, and how many of them are missing on that device.
-    pub global: u64,
-    pub need: u64,
+    /// Of the folder on that device.
+    pub progress: Progress,
 }
 
 impl Cell {
     /// The device takes part now, and something is missing on it.
     pub fn is_syncing(&self) -> bool {
-        self.state == CellState::Shared && !self.dim && self.need > 0
+        self.state == CellState::Shared && !self.dim && !self.progress.is_done()
     }
 }
 
@@ -161,11 +207,19 @@ pub struct AppState {
     pub devices: BTreeMap<String, Device>,
     /// Folders that other devices offer, as (folder, device).
     pub offers: BTreeSet<(String, String)>,
-    /// The devices that this application has paused; see `edit`.
-    pub paused_here: BTreeSet<String>,
+    /// The devices that this application has paused; see `edit`. The file only mirrors this.
+    pub paused_here: Paused,
+    /// Those of them whose `DevicePaused` has not come yet. An event about a resume that comes
+    /// before it is older than the pause.
+    pub unconfirmed: BTreeSet<String>,
 }
 
 impl AppState {
+    /// The devices of this Syncthing that the application has paused.
+    pub fn ours(&mut self) -> &mut BTreeSet<String> {
+        self.paused_here.entry(self.my_id.clone()).or_default()
+    }
+
     /// Takes over the configuration and keeps what is known about folders and devices that
     /// are still there.
     pub fn set_config(&mut self, config: Config) {
@@ -198,8 +252,9 @@ impl AppState {
             entry.name = name;
             entry.paused = device.paused;
             entry.introduced_by = device.introduced_by;
-            let is_shared = |folder: &Folder| folder.shares.contains_key(&id);
-            entry.completion.retain(|folder, _| self.folders.get(folder).is_some_and(is_shared));
+            entry
+                .completion
+                .retain(|folder, _| self.folders.get(folder).is_some_and(|it| it.is_active(&id)));
             self.devices.insert(id, entry);
         }
     }
@@ -233,13 +288,21 @@ impl AppState {
     }
 
     pub fn set_completion(&mut self, answer: Completion) {
-        if let Some(device) = self.devices.get_mut(&answer.device) {
+        let is_active = |folder: &Folder| folder.is_active(&answer.device);
+        if self.folders.get(&answer.folder).is_some_and(is_active)
+            && let Some(device) = self.devices.get_mut(&answer.device)
+        {
             device.completion.insert(answer.folder.clone(), answer);
         }
     }
 
-    pub fn set_last_seen(&mut self, statistics: BTreeMap<String, DeviceStatistics>) {
+    pub fn set_connections(
+        &mut self,
+        connections: &BTreeMap<String, Connection>,
+        statistics: &BTreeMap<String, DeviceStatistics>,
+    ) {
         for (id, device) in &mut self.devices {
+            device.connected = connections.get(id).is_some_and(|found| found.connected);
             let seen = statistics.get(id).map_or("", |it| it.last_seen.as_str());
             // The start of the Unix time, in any time zone, stands for never.
             let never = seen.starts_with("1970-01-01") || seen.starts_with("1969-12-31");
@@ -300,6 +363,10 @@ impl AppState {
             "FolderPaused" | "FolderResumed" => {
                 if let Some(folder) = self.folders.get_mut(text("id")) {
                     folder.paused = event.kind == "FolderPaused";
+                    folder.fresh = false;
+                    for device in self.devices.values_mut() {
+                        device.completion.remove(text("id"));
+                    }
                 }
             }
             "DeviceConnected" | "DeviceDisconnected" => {
@@ -309,8 +376,17 @@ impl AppState {
                 }
             }
             "DevicePaused" | "DeviceResumed" => {
-                if let Some(device) = self.devices.get_mut(text("device")) {
-                    device.paused = event.kind == "DevicePaused";
+                let id = text("device");
+                let paused = event.kind == "DevicePaused";
+                if let Some(device) = self.devices.get_mut(id) {
+                    device.paused = paused;
+                }
+                let is_older = self.unconfirmed.contains(id);
+                if paused {
+                    self.unconfirmed.remove(id);
+                } else if !is_older {
+                    // Whoever pauses the device next, it is not this pause any more.
+                    self.ours().remove(id);
                 }
             }
             _ => {}
@@ -336,6 +412,8 @@ impl AppState {
     pub fn cell(&self, folder: (&String, &Folder), device: (&String, &Device)) -> Cell {
         let ((folder_id, folder), (device_id, device)) = (folder, device);
         let known = device.completion.get(folder_id);
+        let is_unknown =
+            known.is_none_or(|it| !["valid", "paused", "notSharing"].contains(&&*it.remote_state));
         let state = if !folder.shares.contains_key(device_id) {
             if self.offers.contains(&(folder_id.clone(), device_id.clone())) {
                 CellState::Offered
@@ -347,7 +425,7 @@ impl AppState {
             CellState::Shared
         } else {
             // Without an index from the device it has never shared the folder. With one, the state
-            // is unknown only for a moment after each connection.
+            // is unknown only for a moment after each connection; the cell stays dim until then.
             let was_shared = known.is_some_and(|it| it.sequence > 0);
             match known.map_or("", |it| it.remote_state.as_str()) {
                 _ if !device.is_active() && was_shared => CellState::Shared,
@@ -361,9 +439,12 @@ impl AppState {
         };
         Cell {
             state,
-            dim: folder.paused || !device.is_active(),
-            global: known.map_or(0, |it| it.global_bytes),
-            need: known.map_or(0, |it| it.need_bytes),
+            dim: folder.paused || !device.is_active() || (state == CellState::Shared && is_unknown),
+            progress: known.map_or_else(Progress::default, |it| Progress {
+                global: it.global_bytes,
+                bytes: it.need_bytes,
+                items: it.need_items + it.need_deletes,
+            }),
         }
     }
 
@@ -379,7 +460,7 @@ impl AppState {
             FolderState::Unknown => RowState::Starting,
             FolderState::Error => RowState::Error,
             FolderState::Paused => RowState::Paused,
-            FolderState::Syncing => return (RowState::Syncing, folder.percent(), ""),
+            FolderState::Syncing => return (RowState::Syncing, folder.progress().percent(), ""),
             FolderState::Scanning => RowState::Scanning,
             FolderState::Idle if missing && folder.kind == "sendonly" => RowState::Differs,
             FolderState::Idle if missing => {
@@ -390,7 +471,7 @@ impl AppState {
                 }
             }
             FolderState::Idle => {
-                let least = there.map(|(_, cell)| percent(cell.global, cell.need)).min();
+                let least = there.map(|(_, cell)| cell.progress.percent()).min();
                 let is_waiting = |cell: &Cell| {
                     matches!(cell.state, CellState::Waiting | CellState::WaitingOffline)
                 };
@@ -415,7 +496,7 @@ impl AppState {
     fn pause_action(&self) -> PauseAction {
         if self.conn != ConnState::Connected {
             PauseAction::None
-        } else if !self.paused_here.is_empty() {
+        } else if self.paused_here.get(&self.my_id).is_some_and(|it| !it.is_empty()) {
             PauseAction::Resume
         } else if self.devices.values().any(|device| !device.paused) {
             PauseAction::Pause
@@ -449,11 +530,12 @@ pub fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
 
-/// The name for the window. Names can come from other devices, so they are cut to one line of
-/// a sane length.
+/// The name for the window.
 fn shown(name: &str, instead: &str) -> String {
-    let name: String = name.trim().chars().filter(|it| !it.is_control()).take(200).collect();
-    if name.is_empty() { instead.to_owned() } else { name }
+    match display::line(name).trim() {
+        "" => display::line(instead),
+        name => name.to_owned(),
+    }
 }
 
 /// Everything the threads share.
@@ -467,7 +549,8 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(local: Local) -> Self {
-        Self { local: Mutex::new(local), ..Default::default() }
+        let state = AppState { paused_here: local.paused().clone(), ..Default::default() };
+        Self { state: Mutex::new(state), local: Mutex::new(local), ..Default::default() }
     }
 
     /// Never hold the guard across network or file access.
@@ -559,9 +642,8 @@ mod tests {
 
     #[test]
     fn names_from_other_devices_stay_on_one_line() {
-        assert_eq!(shown(" two\nlines\u{7} ", "id"), "twolines");
-        assert_eq!(shown("\n", "id"), "id");
-        assert_eq!(shown(&"x".repeat(5000), "id").len(), 200);
+        assert_eq!(shown(" two\nlines\u{7} ", "id"), "two lines");
+        assert_eq!(shown("\n", "i\u{202e}d"), "id");
     }
 
     #[test]
@@ -602,12 +684,18 @@ mod tests {
             ("valid", 0, CellState::Shared),
             ("paused", 3, CellState::PausedThere),
             ("notSharing", 3, CellState::Waiting),
-            // Just connected again.
-            ("unknown", 3, CellState::Shared),
         ] {
             answer(&mut state, remote, sequence, 0);
             assert_eq!(cell(&state), (expected, false), "{remote} {sequence}");
         }
+        // Just connected again: nothing that was known before is taken for a transfer.
+        state.apply(&event("StateChanged", json!({"folder": "f", "to": "idle"})));
+        answer(&mut state, "unknown", 3, 25);
+        assert_eq!(cell(&state), (CellState::Shared, true));
+        assert_ne!(row(&state).0, RowState::Syncing);
+        assert_eq!(state.tray().kind, TrayKind::Idle);
+        answer(&mut state, "valid", 3, 25);
+        assert_eq!((cell(&state), row(&state).0), ((CellState::Shared, false), RowState::Syncing));
         connect(&mut state, "DeviceDisconnected");
         assert_eq!(cell(&state), (CellState::Shared, true));
         assert_eq!(state.devices["OTHER12-X"].last_seen, "2026-01-02");
@@ -668,7 +756,7 @@ mod tests {
         state.apply(&event("DevicePaused", json!({"device": "OTHER12-X"})));
         let tray = state.tray();
         assert_eq!((tray.kind, tray.action), (TrayKind::Paused, PauseAction::None));
-        state.paused_here.insert("OTHER12-X".into());
+        state.ours().insert("OTHER12-X".into());
         assert_eq!(state.tray().action, PauseAction::Resume);
         state.conn = ConnState::NotRunning;
         let tray = state.tray();
@@ -676,10 +764,61 @@ mod tests {
     }
 
     #[test]
-    fn percent_is_100_only_when_nothing_is_missing() {
-        assert_eq!(percent(1_000_000, 1), 99);
-        assert_eq!(percent(0, 0), 100);
-        assert_eq!(percent(100, 100), 0);
+    fn a_resume_ends_the_pause_from_here() {
+        let mut state = state();
+        let device = |kind| event(kind, json!({"device": "OTHER12-X"}));
+        // The resume is older than the pause from here, whose own event comes after it.
+        state.ours().insert("OTHER12-X".into());
+        state.unconfirmed.insert("OTHER12-X".into());
+        state.apply(&device("DeviceResumed"));
+        state.apply(&device("DevicePaused"));
+        assert_eq!(state.tray().action, PauseAction::Resume);
+        // Now the user resumes and pauses it in Syncthing.
+        state.apply(&device("DeviceResumed"));
+        state.apply(&device("DevicePaused"));
+        assert_eq!(state.tray().action, PauseAction::None);
+    }
+
+    #[test]
+    fn a_pause_of_the_folder_ends_what_was_known_on_other_devices() {
+        let mut state = state();
+        connect(&mut state, "DeviceConnected");
+        state.set_folder_status("f", FolderStatus::default());
+        answer(&mut state, "valid", 3, 25);
+        assert!(state.missing_completions(false).is_empty());
+        // Both before the configuration is loaded again, and an answer from before the end.
+        state.apply(&event("FolderPaused", json!({"id": "f"})));
+        answer(&mut state, "valid", 3, 25);
+        state.apply(&event("FolderResumed", json!({"id": "f"})));
+        assert_eq!(state.missing_completions(false).len(), 1);
+        assert_eq!(state.missing_statuses(false), ["f"]);
+
+        state.folders.get_mut("f").unwrap().shares.clear();
+        answer(&mut state, "valid", 3, 25);
+        assert!(state.devices["OTHER12-X"].completion.is_empty(), "it is not shared any more");
+    }
+
+    #[test]
+    fn progress_is_100_only_when_nothing_is_left() {
+        let percent = |global, bytes, items| Progress { global, bytes, items }.percent();
+        assert_eq!(percent(1_000_000, 1, 1), 99);
+        assert_eq!(percent(0, 0, 0), 100);
+        assert_eq!(percent(100, 100, 1), 0);
+        assert_eq!(percent(100, 0, 3), 95);
+        assert_eq!(percent(0, 0, 1), 95);
+    }
+
+    #[test]
+    fn deletions_and_empty_files_are_not_up_to_date() {
+        for missing in ["needDeletes", "needItems"] {
+            let mut state = state();
+            connect(&mut state, "DeviceConnected");
+            state.apply(&event("StateChanged", json!({"folder": "f", "to": "idle"})));
+            let data = json!({"folder": "f", "device": "OTHER12-X", "remoteState": "valid",
+                "sequence": 1, "globalBytes": 100, "needBytes": 0, missing: 2});
+            state.apply(&event("FolderCompletion", data));
+            assert_eq!(row(&state), (RowState::Syncing, 95, ""), "{missing}");
+        }
     }
 
     #[test]
@@ -689,7 +828,8 @@ mod tests {
             [("1970-01-01T01:00:00+01:00", ""), ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z")]
         {
             let statistics = json!({"OTHER12-X": {"lastSeen": seen}});
-            state.set_last_seen(serde_json::from_value(statistics).unwrap());
+            let statistics = serde_json::from_value(statistics).unwrap();
+            state.set_connections(&BTreeMap::new(), &statistics);
             assert_eq!(state.devices["OTHER12-X"].last_seen, expected);
         }
     }

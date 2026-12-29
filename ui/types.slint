@@ -83,6 +83,8 @@ export enum Msg {
     refused,
     refused-check-file,
     path-not-text,
+    path-overlaps,
+    folder-replaced,
     local-file,
     system,
     // About the file tree
@@ -100,6 +102,12 @@ export struct Size {
     unit: int,
 }
 
+// What is missing: `size` is 0 for deletions and empty files.
+export struct Left {
+    size: Size,
+    items: int,
+}
+
 export struct When {
     year: string,
     month: string,
@@ -111,7 +119,7 @@ export struct CellData {
     state: CellState,
     // Below 100 while something is missing there.
     percent: int,
-    left: Size,
+    left: Left,
     // No connection, so this is what was known last.
     dim: bool,
     encrypted: bool,
@@ -148,7 +156,7 @@ export struct DeviceRow {
     connected: bool,
     paused: bool,
     percent: int,
-    left: Size,
+    left: Left,
     folders: int,
     waiting: bool,
     seen: bool,
@@ -165,7 +173,7 @@ export struct Banner {
     error: string,
     failed-items: int,
     percent: int,
-    left: Size,
+    left: Left,
     // How many other devices are connected.
     online: int,
 }

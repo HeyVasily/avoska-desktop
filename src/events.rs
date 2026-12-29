@@ -9,7 +9,7 @@ use crate::statelog;
 use crate::types::{Event, SystemVersion};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// One fixed list: every different list is a separate buffer in Syncthing until it exits.
@@ -56,6 +56,8 @@ pub enum Notice {
     Tray(TrayState),
     Failed(Failure),
     Unreachable(Problem),
+    /// The file of the application cannot be saved.
+    NotSaved(Problem),
 }
 
 pub enum Ctl {
@@ -71,6 +73,9 @@ pub struct Watcher {
     notify: Box<dyn Fn(Notice) + Send>,
     tray: Option<TrayState>,
     last_push: Option<Instant>,
+    /// Why the file could not be saved the last time.
+    unsaved: Option<Problem>,
+    quit: bool,
 }
 
 impl Watcher {
@@ -80,7 +85,16 @@ impl Watcher {
         ctl: Receiver<Ctl>,
         notify: Box<dyn Fn(Notice) + Send>,
     ) -> Self {
-        Self { shared, locator, ctl, notify, tray: None, last_push: None }
+        Self {
+            shared,
+            locator,
+            ctl,
+            notify,
+            tray: None,
+            last_push: None,
+            unsaved: None,
+            quit: false,
+        }
     }
 
     /// Returns when the application quits.
@@ -118,6 +132,9 @@ impl Watcher {
 
     /// Some(true): a retry was asked for; None: quit.
     fn wait(&self, time: Duration) -> Option<bool> {
+        if self.quit {
+            return None;
+        }
         let mut answer = match self.ctl.recv_timeout(time) {
             Ok(Ctl::RetryNow) => true,
             Ok(Ctl::Quit) | Err(RecvTimeoutError::Disconnected) => return None,
@@ -211,30 +228,33 @@ impl Watcher {
             state.my_id = status.my_id;
             state.version = version;
         }
-        edit::load_config(&self.shared, client)?;
-        let connections = client.connections()?.connections;
-        let statistics = client.device_statistics()?;
-        {
-            let mut state = self.shared.state();
-            for (id, device) in &mut state.devices {
-                device.connected = connections.get(id).is_some_and(|found| found.connected);
-            }
-            state.set_last_seen(statistics);
-        }
+        self.load_config(client, true)?;
         self.load_offers(client)?;
-        self.load_answers(client, true)?;
         self.shared.set_client(Some(client.clone()));
         let mut state = self.shared.state();
+        // Their events can have come before the subscription.
+        state.unconfirmed.clear();
         state.conn = ConnState::Connected;
         state.connects += 1;
         state.problem = Problem::default();
         Ok(cursor)
     }
 
-    /// Loads the configuration and what is not known yet about the folders and shares in it.
-    fn load_config(&self, client: &Client) -> Result<(), Error> {
-        edit::load_config(&self.shared, client)?;
-        self.load_answers(client, false)
+    /// Loads the configuration and what is not known yet about the folders and shares in it, or
+    /// everything about them.
+    fn load_config(&mut self, client: &Client, all: bool) -> Result<(), Error> {
+        let unsaved = edit::load_config(&self.shared, client)?;
+        if self.unsaved != unsaved {
+            self.unsaved = unsaved;
+            if let Some(problem) = self.unsaved.clone() {
+                (self.notify)(Notice::NotSaved(problem));
+            }
+        }
+        // The event about the connection of a new device can have come before the device.
+        let connections = client.connections()?.connections;
+        let statistics = client.device_statistics()?;
+        self.shared.state().set_connections(&connections, &statistics);
+        self.load_answers(client, all)
     }
 
     fn load_answers(&self, client: &Client, all: bool) -> Result<(), Error> {
@@ -260,15 +280,21 @@ impl Watcher {
         Ok(())
     }
 
-    /// None when Syncthing has restarted or events were lost, else the error.
+    /// None when Syncthing has restarted, events were lost or the application quits, else the error.
     fn follow(&mut self, client: &Client, mut cursor: Cursor) -> Option<Error> {
         let mut pending = false;
         loop {
+            if self.quits() {
+                return None;
+            }
             let wait = if pending { PUSH_INTERVAL } else { POLL };
             let events = match client.events(MASK, cursor.id, 0, wait) {
                 Ok(events) => events,
                 Err(error) => return Some(error),
             };
+            if self.quits() {
+                return None;
+            }
             if events.is_empty() && !pending {
                 match client.events(MASK, 0, 1, Duration::ZERO) {
                     Ok(newest) if cursor.is_ahead_of(newest.last()) => return None,
@@ -287,7 +313,7 @@ impl Watcher {
                 self.report(effect);
                 log_event(event);
             }
-            if reload && let Err(error) = self.load_config(client) {
+            if reload && let Err(error) = self.load_config(client, false) {
                 return Some(error);
             }
             if offers && let Err(error) = self.load_offers(client) {
@@ -296,6 +322,18 @@ impl Watcher {
             let changed = pending || !events.is_empty();
             pending = changed && !self.publish(false);
         }
+    }
+
+    /// Connected already, so there is nothing to retry.
+    fn quits(&mut self) -> bool {
+        self.quit |= loop {
+            match self.ctl.try_recv() {
+                Ok(Ctl::RetryNow) => {}
+                Ok(Ctl::Quit) | Err(TryRecvError::Disconnected) => break true,
+                Err(TryRecvError::Empty) => break false,
+            }
+        };
+        self.quit
     }
 
     fn report(&self, effect: Effect) {

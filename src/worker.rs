@@ -1,5 +1,6 @@
-//! Runs the requests of the user one after another. The application has two of these threads: one
-//! for the files, where a request can take long, and one for all the rest.
+//! Runs the requests of the user one after another. The application has two threads for them: one
+//! for the files, where a request can take long, and one for all the rest. Each has its own type of
+//! commands, so that all changes of the configuration wait for each other.
 
 use crate::client::Client;
 use crate::problem::{Msg, Problem};
@@ -11,21 +12,34 @@ use serde_json::json;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-pub enum Command {
+/// A folder as the user sees it. With another path or in another Syncthing it is another folder,
+/// also when it has the same ID.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct FolderRef {
+    /// The own ID of the Syncthing.
+    pub syncthing: String,
+    pub id: String,
+    pub path: String,
+}
+
+pub enum FileCommand {
     Browse {
-        folder: String,
+        folder: FolderRef,
         prefix: String,
         request: u64,
     },
     LoadIgnores {
-        folder: String,
+        folder: FolderRef,
     },
     /// Replaces `baseline`, the rules the user started from, with `rules`.
     Apply {
-        folder: String,
+        folder: FolderRef,
         baseline: Rules,
         rules: Rules,
     },
+}
+
+pub enum Command {
     /// Pauses all other devices.
     Pause,
     /// Resumes those that `Pause` has paused.
@@ -46,23 +60,24 @@ pub enum Command {
 #[derive(Debug)]
 pub enum Reply {
     Browsed {
-        folder: String,
+        folder: FolderRef,
         request: u64,
         entries: Result<Vec<BrowseEntry>, Problem>,
     },
     Ignores {
-        folder: String,
+        folder: FolderRef,
         selection: Selection,
     },
     Applied {
-        folder: String,
+        folder: FolderRef,
         selection: Selection,
         error: Option<Problem>,
     },
     /// The outcome of Pause or Resume. The state is up to date.
     Paused(Result<(), Problem>),
     FolderAdded(Result<(), Problem>),
-    Traffic(Traffic),
+    /// None when Syncthing did not answer.
+    Traffic(Option<Traffic>),
     Autostart(Result<bool, Problem>),
 }
 
@@ -78,21 +93,19 @@ pub struct Selection {
     pub locked: Option<Problem>,
 }
 
-pub fn run(
-    shared: Arc<Shared>,
-    app_name: &str,
-    commands: Receiver<Command>,
-    reply: impl Fn(Reply),
-) {
-    let client = || shared.client().ok_or_else(|| Problem::from(Msg::NotConnected));
+fn client(shared: &Shared) -> Result<Client, Problem> {
+    shared.client().ok_or_else(|| Msg::NotConnected.into())
+}
+
+pub fn run_files(shared: Arc<Shared>, commands: Receiver<FileCommand>, reply: impl Fn(Reply)) {
     for command in commands {
         match command {
-            Command::Browse { folder, prefix, request } => {
+            FileCommand::Browse { folder, prefix, request } => {
                 let started = std::time::Instant::now();
-                let entries = client().and_then(|client| {
-                    browse(&client, &folder, &prefix).map_err(|error| {
+                let entries = client(&shared).and_then(|client| {
+                    browse(&client, &folder.id, &prefix).map_err(|error| {
                         // Syncthing calls a paused folder unknown.
-                        let paused = folder_config(&client, &folder).is_ok_and(|it| it.paused);
+                        let paused = folder_config(&client, &folder.id).is_ok_and(|it| it.paused);
                         if paused { Msg::FolderPaused.into() } else { error }
                     })
                 });
@@ -106,36 +119,46 @@ pub fn run(
                 });
                 reply(Reply::Browsed { folder, request, entries });
             }
-            Command::LoadIgnores { folder } => {
+            FileCommand::LoadIgnores { folder } => {
                 let selection = load(&shared, &folder);
                 reply(Reply::Ignores { folder, selection });
             }
-            Command::Apply { folder, baseline, rules } => {
-                let error = client()
+            FileCommand::Apply { folder, baseline, rules } => {
+                let error = client_with(&shared, &folder)
                     .and_then(|client| {
-                        apply(&client, is_windows(&shared), &folder, &baseline, &rules)
+                        apply(&client, is_windows(&shared), &folder.id, &baseline, &rules)
                     })
                     .err();
                 let selection = load(&shared, &folder);
                 reply(Reply::Applied { folder, selection, error });
             }
+        }
+    }
+}
+
+pub fn run(
+    shared: Arc<Shared>,
+    app_name: &str,
+    commands: Receiver<Command>,
+    reply: impl Fn(Reply),
+) {
+    for command in commands {
+        match command {
             Command::Pause => {
                 let change = |client: &Client| edit::pause(&shared, client);
-                reply(Reply::Paused(client().and_then(|client| edited(&shared, &client, change))));
+                reply(Reply::Paused(edited(&shared, change)));
             }
             Command::Resume => {
                 let change = |client: &Client| edit::resume(&shared, client);
-                reply(Reply::Paused(client().and_then(|client| edited(&shared, &client, change))));
+                reply(Reply::Paused(edited(&shared, change)));
             }
             Command::ReadTraffic => {
-                if let Some(answer) = shared.client().and_then(|it| it.connections().ok()) {
-                    reply(Reply::Traffic(answer.total));
-                }
+                let answer = shared.client().and_then(|it| it.connections().ok());
+                reply(Reply::Traffic(answer.map(|it| it.total)));
             }
             Command::AddFolder { label, path } => {
                 let change = |client: &Client| edit::add_folder(client, &label, &path);
-                let done = client().and_then(|client| edited(&shared, &client, change));
-                reply(Reply::FolderAdded(done));
+                reply(Reply::FolderAdded(edited(&shared, change)));
             }
             Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
             Command::SetAutostart(on) => {
@@ -153,13 +176,22 @@ fn system<T>(done: Result<T, String>) -> Result<T, Problem> {
 /// Changes the configuration and loads it again, so that the reply finds the change in the state.
 fn edited(
     shared: &Shared,
-    client: &Client,
     change: impl FnOnce(&Client) -> Result<(), Problem>,
 ) -> Result<(), Problem> {
-    let done = change(client);
-    // Also after a failure: a part of the change can be done.
-    let loaded = edit::load_config(shared, client);
+    let client = client(shared)?;
+    let done = change(&client);
+    // Also after a failure: a part of the change can be done. When the file of the application
+    // cannot be saved, the event thread tells it: it loads the configuration as well.
+    let loaded = edit::load_config(shared, &client).map(drop);
     done.and(loaded.map_err(Problem::from))
+}
+
+/// The client, if the folder is still the one that the user has seen.
+fn client_with(shared: &Shared, folder: &FolderRef) -> Result<Client, Problem> {
+    let client = client(shared)?;
+    let is_same = client.system_status()?.my_id == folder.syncthing
+        && client.config()?.folders.iter().any(|it| it.id == folder.id && it.path == folder.path);
+    if is_same { Ok(client) } else { Err(Problem::new(Msg::FolderReplaced, &folder.path)) }
 }
 
 fn is_windows(shared: &Shared) -> bool {
@@ -173,12 +205,11 @@ pub fn browse(client: &Client, folder: &str, prefix: &str) -> Result<Vec<BrowseE
     Ok(entries)
 }
 
-fn load(shared: &Shared, folder: &str) -> Selection {
+fn load(shared: &Shared, folder: &FolderRef) -> Selection {
     let locked = |reason: Problem| Selection { locked: Some(reason), ..Default::default() };
-    let Some(client) = shared.client() else {
-        return locked(Msg::NotConnected.into());
-    };
-    load_selection(&client, is_windows(shared), folder).unwrap_or_else(locked)
+    client_with(shared, folder)
+        .and_then(|client| load_selection(&client, is_windows(shared), &folder.id))
+        .unwrap_or_else(locked)
 }
 
 /// The error says why the ignore file cannot be used.
@@ -225,14 +256,7 @@ fn read(
 /// missing, for example with its disk, and when the file is a link to nowhere. Writing would
 /// then create or replace something that nobody has read, so this looks at the disk.
 fn check_no_ignore_file(client: &Client, config: &FolderConfig) -> Result<(), Problem> {
-    let path = config.path.as_str();
-    let root = match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
-            let home = client.system_status()?.tilde;
-            std::path::Path::new(&home).join(rest.trim_start_matches(std::path::is_separator))
-        }
-        _ => path.into(),
-    };
+    let root = edit::folder_path(client, &config.path)?;
     if root.join(&config.marker_name).symlink_metadata().is_err() {
         return Err(Msg::MarkerMissing.into());
     }

@@ -1,11 +1,12 @@
 //! The table of folders and devices, without a display: keyboard, accessibility and dialogs.
 
-use avoska_desktop::events::Ctl;
-use avoska_desktop::gen_ui::{Data, DialogKind};
+use avoska_desktop::events::{Ctl, Notice};
+use avoska_desktop::gen_ui::{Data, DialogKind, PauseAction};
+use avoska_desktop::problem::{Msg, Problem};
 use avoska_desktop::state::{ConnState, Shared};
-use avoska_desktop::types::{Completion, FolderStatus};
+use avoska_desktop::types::{Completion, FolderStatus, Traffic};
 use avoska_desktop::ui::Ui;
-use avoska_desktop::worker::Command;
+use avoska_desktop::worker::{Command, FileCommand, Reply};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use serde_json::{Value, json};
 use slint::platform::{Key, WindowEvent};
@@ -18,7 +19,8 @@ struct Test {
     ui: Rc<Ui>,
     shared: Arc<Shared>,
     cursor: Rc<Cell<(i32, i32)>>,
-    _receivers: (mpsc::Receiver<Command>, mpsc::Receiver<Command>, mpsc::Receiver<Ctl>),
+    commands: mpsc::Receiver<Command>,
+    _receivers: (mpsc::Receiver<FileCommand>, mpsc::Receiver<Ctl>),
 }
 
 fn name(number: usize) -> String {
@@ -66,7 +68,7 @@ fn open(folders: usize, devices: usize) -> Test {
     let moved = cursor.clone();
     Data::get(&ui.window).on_cursor_moved(move |row, column| moved.set((row, column)));
     ui.show();
-    Test { ui, shared, cursor, _receivers: (config_rx, files_rx, ctl_rx) }
+    Test { ui, shared, cursor, commands: config_rx, _receivers: (files_rx, ctl_rx) }
 }
 
 impl Test {
@@ -213,4 +215,74 @@ fn a_table_without_devices_or_folders_can_be_used() {
     test.ui.refresh();
     test.element("Add folder").invoke_accessible_default_action();
     assert_eq!(test.data().get_dialog(), DialogKind::AddFolder);
+}
+
+#[test]
+fn a_click_does_what_was_shown_or_nothing() {
+    let test = open(1, 1);
+    let pause = || test.data().invoke_pause(test.data().get_pause_action());
+    assert_eq!(test.data().get_pause_action(), PauseAction::Pause);
+    // Paused in Syncthing, which the window does not show yet.
+    test.shared.state().devices.values_mut().for_each(|it| it.paused = true);
+    pause();
+    assert!(test.commands.try_recv().is_err(), "nothing is left to pause");
+    assert_eq!(test.data().get_pause_action(), PauseAction::None);
+
+    test.shared.state().ours().insert(name(1));
+    test.ui.refresh();
+    assert_eq!(test.data().get_pause_action(), PauseAction::Resume);
+    test.shared.state().devices.values_mut().for_each(|it| it.paused = false);
+    test.shared.state().ours().clear();
+    pause();
+    assert!(test.commands.try_recv().is_err(), "Resume must not pause");
+
+    pause();
+    pause();
+    assert!(matches!(test.commands.try_recv(), Ok(Command::Pause)));
+    assert!(test.commands.try_recv().is_err(), "one request at a time");
+    test.ui.on_reply(Reply::Paused(Ok(())));
+    pause();
+    assert!(matches!(test.commands.try_recv(), Ok(Command::Pause)));
+}
+
+#[test]
+fn syncing_can_be_resumed_without_folders() {
+    let test = open(0, 1);
+    test.shared.state().devices.values_mut().for_each(|it| it.paused = true);
+    test.shared.state().ours().insert(name(1));
+    test.ui.refresh();
+    let mut found = ElementHandle::find_by_accessible_label(&test.ui.window, "Resume syncing");
+    found.next().expect("a button").invoke_accessible_default_action();
+    assert!(matches!(test.commands.try_recv(), Ok(Command::Resume)));
+}
+
+#[test]
+fn traffic_is_asked_for_once_at_a_time() {
+    let test = open(1, 1);
+    let answer = json!({ "folder": "f01", "device": name(1), "remoteState": "valid",
+        "globalBytes": 4, "needBytes": 2 });
+    test.shared.state().folders.get_mut("f01").unwrap().shares.insert(name(1), Default::default());
+    test.shared.state().set_completion(serde_json::from_value(answer).unwrap());
+    test.ui.refresh();
+    let later = || {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_secs(10));
+        test.commands.try_iter().filter(|it| matches!(it, Command::ReadTraffic)).count()
+    };
+    assert_eq!(later(), 1);
+    assert_eq!(later(), 0, "the first answer has not come yet");
+    for answer in [None, Some(Traffic::default())] {
+        test.ui.on_reply(Reply::Traffic(answer));
+        assert_eq!(later(), 1);
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_saved_is_reported() {
+    let test = open(1, 1);
+    test.ui.on_notice(Notice::NotSaved(Problem::new(Msg::LocalFile, "disk\nfull")));
+    assert!(test.data().get_message().contains("cannot be saved: disk full"));
+    // Without the window it is a notification.
+    test.shared.set_visible(false);
+    test.ui.on_notice(Notice::NotSaved(Msg::LocalFile.into()));
+    assert!(matches!(test.commands.try_recv(), Ok(Command::Notify { .. })));
 }

@@ -1,7 +1,8 @@
 //! Turns the state into what the window shows. Pure functions, and the update of the models.
 
+use crate::display;
 use crate::gen_ui::*;
-use crate::state::{AppState, Cell, Device, Folder, percent, short_id};
+use crate::state::{AppState, Cell, Device, Folder, Progress, short_id};
 use crate::tree::size;
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
@@ -63,7 +64,7 @@ fn folder_row(state: &AppState, id: &String, folder: &Folder) -> FolderRow {
     FolderRow {
         id: id.as_str().into(),
         label: folder.label.as_str().into(),
-        path: folder.path.as_str().into(),
+        path: display::line(&folder.path).into(),
         color: color(id),
         mode: match folder.kind.as_str() {
             "sendonly" => FolderMode::SendOnly,
@@ -74,7 +75,7 @@ fn folder_row(state: &AppState, id: &String, folder: &Folder) -> FolderRow {
         state: row_state,
         percent,
         device: device.into(),
-        error: folder.status.error.as_str().into(),
+        error: folder.error().into(),
         failed_items: number(folder.status.pull_errors),
         size: if is_known {
             size(folder.status.global_bytes)
@@ -102,12 +103,16 @@ fn cell_data(state: &AppState, folder: (&String, &Folder), device: (&String, &De
     let share = folder.1.shares.get(device.0);
     CellData {
         state: cell.state,
-        percent: if cell.is_syncing() { percent(cell.global, cell.need) } else { 100 },
-        left: size(cell.need),
+        percent: if cell.is_syncing() { cell.progress.percent() } else { 100 },
+        left: left(cell.progress),
         dim: cell.dim,
         encrypted: share.is_some_and(|share| share.encrypted),
         introduced_by: share.map_or("", |it| name_of(state, &it.introduced_by)).into(),
     }
+}
+
+fn left(progress: Progress) -> Left {
+    Left { size: size(progress.bytes), items: number(progress.items) }
 }
 
 /// The introducer can be gone from the configuration.
@@ -123,15 +128,15 @@ fn device_row(state: &AppState, (id, device): (&String, &Device)) -> DeviceRow {
         .map(|folder| state.cell(folder, (id, device)))
         .collect();
     let live = cells.iter().filter(|cell| cell.state == CellState::Shared && !cell.dim);
-    let (global, need) = live.fold((0, 0), |sum, it| (sum.0 + it.global, sum.1 + it.need));
+    let progress: Progress = live.map(|cell| cell.progress).sum();
     DeviceRow {
         id: id.as_str().into(),
         short_id: short_id(id).into(),
         name: device.name.as_str().into(),
         connected: device.connected,
         paused: device.paused,
-        percent: percent(global, need),
-        left: size(need),
+        percent: progress.percent(),
+        left: left(progress),
         folders: number(cells.len() as u64),
         waiting: cells.iter().any(|cell| cell.state == CellState::Waiting),
         seen: !device.last_seen.is_empty(),
@@ -167,7 +172,7 @@ pub fn banner(state: &AppState) -> Banner {
     if let Some(at) = find(RowState::Error) {
         let status = &folders[at].1.status;
         return Banner {
-            error: status.error.as_str().into(),
+            error: folders[at].1.error().into(),
             failed_items: number(status.pull_errors),
             ..about(BannerKind::Error, at)
         };
@@ -177,11 +182,12 @@ pub fn banner(state: &AppState) -> Banner {
     }
     // The transfer with the most missing bytes, first those to this computer.
     let is_receiving = |at: &usize| folders[*at].1.state() == crate::state::FolderState::Syncing;
-    let need = |at: &usize| folders[*at].1.status.need_bytes;
+    let missing = |progress: Progress| (progress.bytes, progress.items);
+    let need = |at: &usize| missing(folders[*at].1.progress());
     if let Some(at) = (0..folders.len()).filter(is_receiving).max_by_key(need) {
         return Banner {
             percent: rows[at].1,
-            left: size(need(&at)),
+            left: left(folders[at].1.progress()),
             ..about(BannerKind::Receiving, at)
         };
     }
@@ -190,11 +196,11 @@ pub fn banner(state: &AppState) -> Banner {
     });
     let sending =
         cells.filter(|(at, _, cell)| rows[*at].0 == RowState::Syncing && cell.is_syncing());
-    if let Some((at, device, cell)) = sending.max_by_key(|(_, _, cell)| cell.need) {
+    if let Some((at, device, cell)) = sending.max_by_key(|(_, _, cell)| missing(cell.progress)) {
         return Banner {
             device: device.name.as_str().into(),
-            percent: percent(cell.global, cell.need),
-            left: size(cell.need),
+            percent: cell.progress.percent(),
+            left: left(cell.progress),
             ..about(BannerKind::Sending, at)
         };
     }

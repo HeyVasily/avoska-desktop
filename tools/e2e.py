@@ -526,7 +526,7 @@ def table_keyboard(test):
     one, _two = test.small_folders()
     app = test.ready(one, focus=True)
     desktop = test.desktop
-    if desktop.kind == "wayland":
+    if desktop.kind in ("wayland", "win32"):
         desktop.fill_screen(app)
     before = test.screenshot("0")
     steps = [("Right", "cursor", {"row": 1, "column": 1}), ("Up", "cursor", {"row": 0, "column": 1}),
@@ -539,7 +539,11 @@ def table_keyboard(test):
         press(desktop, app, key, kind, **fields)
         time.sleep(0.2)
         after = test.screenshot(str(number))
-        assert differs(desktop, app, before, after), f"{key} changed nothing on the screen"
+        if not differs(desktop, app, before, after):
+            from PIL import Image
+            with Image.open(after) as image:
+                where = f"window at {desktop.region(app, image)}, screen {image.size}"
+            raise AssertionError(f"{key} moved the cursor, but nothing changed on the screen; {where}")
         before = after
 
 
@@ -786,8 +790,13 @@ def native_accessibility(test):
         assert not missing, f"not found: {missing}; errors of the elements: {errors or None}"
         return names
 
+    checkbox = "ControlType.CheckBox" if sys.platform == "win32" else "AXCheckBox"
+
     def is_checked(element):
-        return str(element["checked"]) in ("On", "1", "true", "True")
+        assert element["role"] == checkbox, element
+        states = {"On": True, "1": True, "True": True, "Off": False, "0": False, "False": False}
+        assert str(element["checked"]) in states, f"no check state: {element}"
+        return states[str(element["checked"])]
 
     shared, own = "Family archive, Laptop", "Local notes, Laptop"
     names = read("table", "Family archive", "Laptop", "Pause syncing", "Add folder", shared, own)

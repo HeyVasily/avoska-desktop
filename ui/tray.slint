@@ -8,7 +8,7 @@ export component Tray inherits SystemTrayIcon {
     private property <string> status: Strings.tray(root.kind, root.connection);
 
     callback open();
-    callback pause();
+    callback pause(PauseAction);
     callback quit();
 
     icon: root.kind == TrayKind.idle || root.kind == TrayKind.waiting ? @image-url("icons/tray-idle.png")
@@ -32,7 +32,7 @@ export component Tray inherits SystemTrayIcon {
         }
         if root.action != PauseAction.none: MenuItem {
             title: root.action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
-            activated => { root.pause(); }
+            activated => { root.pause(root.action); }
         }
         MenuSeparator { }
         MenuItem {

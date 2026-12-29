@@ -1,4 +1,4 @@
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
 
 // Texts that depend on a state, also for notifications, which Rust sends.
 export global Strings {
@@ -12,6 +12,10 @@ export global Strings {
 
     pure public function percent(value: int) -> string {
         @tr("{}%", value)
+    }
+
+    pure public function left(left: Left) -> string {
+        left.size.value > 0 ? root.size(left.size) : @tr("{n} item" | "{n} items" % left.items)
     }
 
     pure public function when(when: When) -> string {
@@ -67,7 +71,7 @@ export global Strings {
             : cell.state == CellState.waiting ? @tr("Waiting for an answer")
             : cell.state == CellState.waiting-offline ? @tr("Will be offered when both are online")
             : cell.dim ? @tr("Shared")
-            : cell.percent < 100 ? @tr("{0}, {1} left", root.percent(cell.percent), root.size(cell.left))
+            : cell.percent < 100 ? @tr("{0}, {1} left", root.percent(cell.percent), root.left(cell.left))
             : @tr("Up to date"))
             + (cell.state == CellState.off || cell.state == CellState.offered ? ""
                 : (device.paused ? ", " + @tr("device paused") : !device.connected ? ", " + @tr("offline") : "")
@@ -80,7 +84,7 @@ export global Strings {
     pure public function device-state(device: DeviceRow) -> string {
         device.paused ? @tr("Paused")
             : !device.connected ? @tr("Offline")
-            : device.percent < 100 ? @tr("{0}, {1} left", root.percent(device.percent), root.size(device.left))
+            : device.percent < 100 ? @tr("{0}, {1} left", root.percent(device.percent), root.left(device.left))
             : @tr("Online")
     }
 
@@ -207,6 +211,8 @@ export global Strings {
             : what == Msg.refused ? @tr("Syncthing did not accept the selection, nothing was changed: {}", detail)
             : what == Msg.refused-check-file ? @tr("Syncthing did not accept the selection: {}. Check the ignore file.", detail)
             : what == Msg.path-not-text ? @tr("The path of this folder is not valid Unicode text.")
+            : what == Msg.path-overlaps ? @tr("This folder is the same as {}, inside it or around it. Choose another one.", detail)
+            : what == Msg.folder-replaced ? @tr("The selection for {} was not applied: the folder was removed, moved or belongs to another Syncthing.", detail)
             : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")
             : what == Msg.user-patterns ? @tr("This folder has its own ignore patterns; they take precedence over the checkboxes.")
             : what == Msg.loading ? @tr("Loading…")

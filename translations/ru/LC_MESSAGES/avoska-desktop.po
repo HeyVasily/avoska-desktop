@@ -288,6 +288,13 @@ msgid "{}%"
 msgstr "{} %"
 
 #: ui/strings.slint
+msgid "{n} item"
+msgid_plural "{n} items"
+msgstr[0] "{n} объект"
+msgstr[1] "{n} объекта"
+msgstr[2] "{n} объектов"
+
+#: ui/strings.slint
 msgid "{0}-{1}-{2}, {3}"
 msgstr "{2}.{1}.{0}, {3}"
 
@@ -679,6 +686,14 @@ msgstr "Syncthing не принял выбор: {}. Проверьте файл 
 #: ui/strings.slint
 msgid "The path of this folder is not valid Unicode text."
 msgstr "Путь к этой папке записан не в Юникоде."
+
+#: ui/strings.slint
+msgid "This folder is the same as {}, inside it or around it. Choose another one."
+msgstr "Этот каталог совпадает с папкой «{}», лежит внутри неё или содержит её. Выберите другой."
+
+#: ui/strings.slint
+msgid "The selection for {} was not applied: the folder was removed, moved or belongs to another Syncthing."
+msgstr "Выбор для {} не применён: папка удалена, перемещена или относится к другому Syncthing."
 
 #: ui/strings.slint
 msgid "This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first."

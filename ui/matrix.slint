@@ -92,6 +92,7 @@ component HeaderCell inherits Rectangle {
             alignment: center;
             DeviceIcon {
                 online: root.device.connected && !root.device.paused;
+                paused: root.device.paused;
                 behind: touch.has-hover ? Theme.hover : Theme.soft;
             }
         }

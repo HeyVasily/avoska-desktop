@@ -5,6 +5,7 @@ mod dialogs;
 mod files;
 mod rows;
 
+use crate::display;
 use crate::events::{Ctl, Notice};
 use crate::gen_ui::{AppWindow, Data, Strings, Tray};
 use crate::problem::Problem;
@@ -13,7 +14,7 @@ use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState};
 use crate::statelog;
 use crate::tree::size;
 use crate::types::Traffic;
-use crate::worker::{Command, Reply};
+use crate::worker::{Command, FileCommand, Reply};
 use dialogs::Dialog;
 use files::Files;
 use rows::Rows;
@@ -35,14 +36,17 @@ pub struct Ui {
     tray_state: RefCell<TrayState>,
     shared: Arc<Shared>,
     commands: Sender<Command>,
-    /// Requests that can take long.
-    file_commands: Sender<Command>,
+    file_commands: Sender<FileCommand>,
     ctl: Sender<Ctl>,
     rows: Rows,
     files: Files,
     dialog: RefCell<Option<Dialog>>,
     traffic_timer: slint::Timer,
     traffic: Cell<Option<(Instant, Traffic)>>,
+    /// The answer about the traffic has not come yet.
+    asks_traffic: Cell<bool>,
+    /// Pause or Resume is under way.
+    pausing: Cell<bool>,
     /// The connection that the window has last seen.
     seen_connect: Cell<u64>,
 }
@@ -82,7 +86,7 @@ impl Ui {
     pub fn new(
         shared: Arc<Shared>,
         commands: Sender<Command>,
-        file_commands: Sender<Command>,
+        file_commands: Sender<FileCommand>,
         ctl: Sender<Ctl>,
     ) -> Result<Rc<Self>, slint::PlatformError> {
         let tray_state = shared.state().tray();
@@ -99,6 +103,8 @@ impl Ui {
             dialog: RefCell::default(),
             traffic_timer: slint::Timer::default(),
             traffic: Cell::default(),
+            asks_traffic: Cell::default(),
+            pausing: Cell::default(),
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
@@ -120,7 +126,8 @@ impl Ui {
             move || with(&ui, |ui| task(ui))
         };
         data.on_retry(on(Self::retry));
-        data.on_pause(on(Self::toggle_pause));
+        let weak = Rc::downgrade(&ui);
+        data.on_pause(move |action| with(&weak, |ui| ui.pause(action)));
         data.on_cursor_moved(|row, column| {
             statelog::log("cursor", || json!({ "row": row, "column": column }));
         });
@@ -145,7 +152,7 @@ impl Ui {
     }
 
     fn text(&self, problem: &Problem) -> SharedString {
-        self.strings().invoke_message(problem.what, problem.detail.as_str().into())
+        self.strings().invoke_message(problem.what, display::line(&problem.detail).into())
     }
 
     /// Shows the message in the open dialog, or else in the window, until it is dismissed.
@@ -158,7 +165,7 @@ impl Ui {
         let _ = self.commands.send(command);
     }
 
-    fn send_files(&self, command: Command) {
+    fn send_files(&self, command: FileCommand) {
         let _ = self.file_commands.send(command);
     }
 
@@ -166,13 +173,18 @@ impl Ui {
         let _ = self.ctl.send(Ctl::RetryNow);
     }
 
-    /// Does what the button in the window and the entry in the tray say.
-    fn toggle_pause(&self) {
-        let action = self.shared.state().tray().action;
-        match action {
-            PauseAction::Pause => self.send(Command::Pause),
-            PauseAction::Resume => self.send(Command::Resume),
-            PauseAction::None => {}
+    /// `action` is what the button in the window or the entry in the tray has said. Nothing
+    /// happens when that is out of date or when the last click is still being worked on.
+    fn pause(&self, action: PauseAction) {
+        let command = match action {
+            PauseAction::Pause => Command::Pause,
+            PauseAction::Resume => Command::Resume,
+            PauseAction::None => return,
+        };
+        if action != self.shared.state().tray().action {
+            self.changed(None);
+        } else if !self.pausing.replace(true) {
+            self.send(command);
         }
     }
 
@@ -242,7 +254,7 @@ impl Ui {
     fn create_tray(&self) -> Result<Tray, slint::PlatformError> {
         let tray = Tray::new()?;
         tray.on_open(|| post(|ui| ui.show()));
-        tray.on_pause(|| post(|ui| ui.toggle_pause()));
+        tray.on_pause(|action| post(move |ui| ui.pause(action)));
         tray.on_quit(|| post(|ui| ui.quit()));
         tray.show()?;
         Ok(tray)
@@ -306,6 +318,8 @@ impl Ui {
             Notice::Unreachable(problem) => {
                 self.notify(self.strings().invoke_unreachable_title(), self.text(&problem));
             }
+            Notice::NotSaved(problem) if self.shared.is_visible() => self.show_problem(&problem),
+            Notice::NotSaved(problem) => self.notify("Avoska".into(), self.text(&problem)),
         }
     }
 
@@ -346,14 +360,23 @@ impl Ui {
             return;
         }
         if syncing {
-            self.send(Command::ReadTraffic);
-            let commands = self.commands.clone();
-            let ask = move || drop(commands.send(Command::ReadTraffic));
+            self.ask_traffic();
+            let ask = || {
+                if let Some(ui) = UI.with_borrow(Clone::clone) {
+                    ui.ask_traffic();
+                }
+            };
             self.traffic_timer.start(slint::TimerMode::Repeated, TRAFFIC_INTERVAL, ask);
         } else {
             self.traffic_timer.stop();
             self.traffic.take();
             self.data().set_has_rates(false);
+        }
+    }
+
+    fn ask_traffic(&self) {
+        if !self.asks_traffic.replace(true) {
+            self.send(Command::ReadTraffic);
         }
     }
 
@@ -379,6 +402,7 @@ impl Ui {
             Reply::Ignores { folder, selection } => self.selection_loaded(&folder, selection),
             Reply::Applied { folder, selection, error } => self.applied(&folder, selection, error),
             Reply::Paused(done) => {
+                self.pausing.set(false);
                 statelog::log("paused", || json!({ "ok": done.is_ok() }));
                 self.changed(done.err());
             }
@@ -386,7 +410,12 @@ impl Ui {
                 self.changed(None);
                 self.folder_added(done);
             }
-            Reply::Traffic(traffic) => self.measured(traffic),
+            Reply::Traffic(traffic) => {
+                self.asks_traffic.set(false);
+                if let Some(traffic) = traffic {
+                    self.measured(traffic);
+                }
+            }
             Reply::Autostart(state) => {
                 self.data().set_autostart_known(true);
                 match state {

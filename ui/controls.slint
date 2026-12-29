@@ -308,6 +308,7 @@ export component Meter inherits Rectangle {
 // A device with a dot that tells whether it is connected.
 export component DeviceIcon inherits Rectangle {
     in property <bool> online;
+    in property <bool> paused;
     in property <color> icon-color: Theme.sub;
     in property <color> behind: Theme.soft;
     in property <length> size: 21px;
@@ -327,11 +328,23 @@ export component DeviceIcon inherits Rectangle {
         height: 11px;
         border-radius: 5.5px;
         background: root.behind;
-        Rectangle {
+        if !root.paused: Rectangle {
             width: 7px;
             height: 7px;
             border-radius: 3.5px;
             background: root.online ? Theme.dot : Theme.mark;
+        }
+        if root.paused: Rectangle {
+            x: 2px;
+            width: 2.5px;
+            height: 8px;
+            background: Theme.sub;
+        }
+        if root.paused: Rectangle {
+            x: 6.5px;
+            width: 2.5px;
+            height: 8px;
+            background: Theme.sub;
         }
     }
 }

@@ -87,12 +87,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     let watcher =
         Watcher::new(shared.clone(), Locator::new(options.syncthing_home), ctl_rx, notify);
     thread::Builder::new().name("st-events".into()).spawn(|| watcher.run())?;
-    for (name, commands) in [("st-config", command_rx), ("st-files", files_rx)] {
-        let (shared, app_name) = (shared.clone(), app_name.clone());
-        thread::Builder::new().name(name.into()).spawn(move || {
-            worker::run(shared, &app_name, commands, |reply| ui::post(|ui| ui.on_reply(reply)));
-        })?;
-    }
+    let reply = |reply| ui::post(|ui| ui.on_reply(reply));
+    let files = shared.clone();
+    thread::Builder::new()
+        .name("st-files".into())
+        .spawn(move || worker::run_files(files, files_rx, reply))?;
+    thread::Builder::new()
+        .name("st-config".into())
+        .spawn(move || worker::run(shared, &app_name, command_rx, reply))?;
     thread::Builder::new().name("instance".into()).spawn(|| {
         shell::serve(listener, |command| match command {
             shell::SHOW => ui::post(|ui| ui.show()),

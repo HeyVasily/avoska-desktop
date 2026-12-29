@@ -39,11 +39,16 @@ fn used() -> BTreeSet<(String, String)> {
     used
 }
 
-/// The entries of the catalogue as (singular, plural) with their translations.
-fn translated() -> BTreeMap<(String, String), Vec<String>> {
+fn catalogue() -> String {
     let path = "translations/ru/LC_MESSAGES/avoska-desktop.po";
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
-    let catalogue = std::fs::read_to_string(file).unwrap();
+    std::fs::read_to_string(file).unwrap()
+}
+
+/// The entries of the catalogue as (singular, plural) with their translations.
+fn translated(catalogue: &str) -> BTreeMap<(String, String), Vec<String>> {
+    // Git can give the file the line endings of Windows.
+    let catalogue = catalogue.replace("\r\n", "\n");
     let mut entries = BTreeMap::new();
     // The first entry is the header.
     for entry in catalogue.split("\n\n").skip(1) {
@@ -70,7 +75,7 @@ fn placeholders(text: &str) -> Vec<&str> {
 
 #[test]
 fn every_text_has_a_russian_translation() {
-    let (used, translated) = (used(), translated());
+    let (used, translated) = (used(), translated(&catalogue()));
     assert!(used.len() > 100, "the texts were not found");
     let known: BTreeSet<_> = translated.keys().cloned().collect();
     let missing: Vec<_> = used.difference(&known).collect();
@@ -83,4 +88,10 @@ fn every_text_has_a_russian_translation() {
             assert_eq!(placeholders(translation), placeholders(text), "{text}");
         }
     }
+}
+
+#[test]
+fn line_endings_of_windows_change_nothing() {
+    let unix = catalogue().replace("\r\n", "\n");
+    assert_eq!(translated(&unix.replace('\n', "\r\n")), translated(&unix));
 }

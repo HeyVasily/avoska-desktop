@@ -130,6 +130,9 @@ pub struct Completion {
     pub device: String,
     pub global_bytes: u64,
     pub need_bytes: u64,
+    /// Files, directories and links, without those to delete.
+    pub need_items: u64,
+    pub need_deletes: u64,
     /// What the device says about the folder; `unknown` until it has said something.
     pub remote_state: String,
     /// How much of the index of the device Syncthing has. 0 until it has shared the folder.

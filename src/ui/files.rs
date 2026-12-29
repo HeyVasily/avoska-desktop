@@ -7,7 +7,7 @@ use crate::selection::Rules;
 use crate::statelog;
 use crate::tree::{Load, Tree};
 use crate::types::BrowseEntry;
-use crate::worker::{Command, Selection};
+use crate::worker::{FileCommand, FolderRef, Selection};
 use serde_json::json;
 use slint::Model;
 use std::cell::{Cell, RefCell};
@@ -28,12 +28,12 @@ type Stamp = (u64, (u64, u64));
 pub struct Files {
     pub tree: Rc<Tree>,
     /// The folder of the open dialog and whether it was paused when its tree was requested.
-    current: RefCell<Option<(String, bool)>>,
+    current: RefCell<Option<(FolderRef, bool)>>,
     saved: RefCell<Option<Selection>>,
     /// By folder. They stay when the dialog is closed.
-    edits: RefCell<HashMap<String, Edit>>,
+    edits: RefCell<HashMap<FolderRef, Edit>>,
     /// The folder and the rules that are being saved.
-    applying: RefCell<Option<(String, Rules)>>,
+    applying: RefCell<Option<(FolderRef, Rules)>>,
     /// The connection and the content of the folder when its top level was requested.
     root_stamp: Cell<Option<Stamp>>,
     /// The selection was saved since the folder was paused.
@@ -42,7 +42,7 @@ pub struct Files {
 
 impl Files {
     pub fn is_dirty(&self, folder: &str) -> bool {
-        self.edits.borrow().contains_key(folder)
+        self.edits.borrow().keys().any(|it| it.id == folder)
     }
 }
 
@@ -75,11 +75,18 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 }
 
 impl Ui {
-    fn is_current(&self, folder: &str) -> bool {
+    /// Which folder the ID stands for now.
+    fn folder_ref(&self, id: &str) -> Option<FolderRef> {
+        let state = self.shared.state();
+        let path = state.folders.get(id)?.path.clone();
+        Some(FolderRef { syncthing: state.my_id.clone(), id: id.to_owned(), path })
+    }
+
+    fn is_current(&self, folder: &FolderRef) -> bool {
         self.files.current.borrow().as_ref().is_some_and(|(current, _)| current == folder)
     }
 
-    fn current_folder(&self) -> Option<String> {
+    fn current_folder(&self) -> Option<FolderRef> {
         self.files.current.borrow().as_ref().map(|(id, _)| id.clone())
     }
 
@@ -90,7 +97,9 @@ impl Ui {
     /// Shows the files of the folder. Nothing is loaded while it is paused.
     pub fn open_files(&self, folder: &str) {
         let paused = self.shared.state().folders.get(folder).is_some_and(|it| it.paused);
-        self.files.current.replace(Some((folder.to_owned(), paused)));
+        // The dialog of a folder that has just gone is closed with the next update.
+        let Some(subject) = self.folder_ref(folder) else { return };
+        self.files.current.replace(Some((subject.clone(), paused)));
         self.files.saved_in_pause.set(false);
         self.files.saved.take();
         self.files.tree.clear();
@@ -101,7 +110,7 @@ impl Ui {
         self.show_placeholder();
         self.show_dirty();
         if !paused {
-            self.send_files(Command::LoadIgnores { folder: folder.to_owned() });
+            self.send_files(FileCommand::LoadIgnores { folder: subject });
         }
         statelog::log("selected", || json!({ "folder": folder, "paused": paused }));
     }
@@ -115,21 +124,41 @@ impl Ui {
 
     /// Brings the open dialog in line with the state.
     pub fn follow_files(&self, reconnected: bool) {
-        {
-            let state = self.shared.state();
-            self.files.edits.borrow_mut().retain(|id, _| state.folders.contains_key(id));
-        }
+        self.drop_edits();
         let Some((folder, was_paused)) = self.files.current.borrow().clone() else { return };
-        let paused = self.shared.state().folders.get(&folder).is_some_and(|it| it.paused);
-        if paused != was_paused {
-            self.open_files(&folder);
+        let paused = self.shared.state().folders.get(&folder.id).is_some_and(|it| it.paused);
+        if paused != was_paused || self.folder_ref(&folder.id).as_ref() != Some(&folder) {
+            self.open_files(&folder.id);
         } else if reconnected && !paused {
             self.reload_tree();
         }
         self.fill_empty_tree();
     }
 
-    pub fn browsed(&self, folder: &str, request: u64, entries: Result<Vec<BrowseEntry>, Problem>) {
+    /// Changes are only for the directory that the user has seen.
+    fn drop_edits(&self) {
+        let is_gone = |folder: &FolderRef| self.folder_ref(&folder.id).as_ref() != Some(folder);
+        let gone: Vec<_> =
+            self.files.edits.borrow_mut().extract_if(|it, _| is_gone(it)).map(|it| it.0).collect();
+        if gone.is_empty() {
+            return;
+        }
+        // Of one that is being saved the answer will tell.
+        let applying = self.files.applying.borrow().as_ref().map(|it| it.0.clone());
+        let lost: Vec<_> =
+            gone.iter().filter(|it| Some(*it) != applying.as_ref()).map(|it| &*it.path).collect();
+        if !lost.is_empty() {
+            self.show_problem(&Problem::new(Msg::FolderReplaced, lost.join(", ")));
+        }
+        self.show_dirty();
+    }
+
+    pub fn browsed(
+        &self,
+        folder: &FolderRef,
+        request: u64,
+        entries: Result<Vec<BrowseEntry>, Problem>,
+    ) {
         if !self.is_current(folder) {
             return;
         }
@@ -150,7 +179,7 @@ impl Ui {
         }
     }
 
-    pub fn applied(&self, folder: &str, selection: Selection, error: Option<Problem>) {
+    pub fn applied(&self, folder: &FolderRef, selection: Selection, error: Option<Problem>) {
         let applied = self.files.applying.take();
         let saved = error.is_none();
         // The checkboxes can have changed since; then something is left to apply.
@@ -172,10 +201,10 @@ impl Ui {
             self.selection_loaded(folder, selection);
         }
         self.show_dirty();
-        statelog::log("applied", || json!({ "folder": folder, "ok": saved }));
+        statelog::log("applied", || json!({ "folder": folder.id, "ok": saved }));
     }
 
-    pub fn selection_loaded(&self, folder: &str, selection: Selection) {
+    pub fn selection_loaded(&self, folder: &FolderRef, selection: Selection) {
         if !self.is_current(folder) {
             return;
         }
@@ -215,9 +244,9 @@ impl Ui {
     fn browse(&self, load: Option<Load>) {
         if let (Some(folder), Some(Load { prefix, request })) = (self.current_folder(), load) {
             if prefix.is_empty() {
-                self.files.root_stamp.set(self.content_stamp(&folder));
+                self.files.root_stamp.set(self.content_stamp(&folder.id));
             }
-            self.send_files(Command::Browse { folder, prefix, request });
+            self.send_files(FileCommand::Browse { folder, prefix, request });
         }
     }
 
@@ -232,7 +261,7 @@ impl Ui {
         let Some(folder) = self.current_folder() else { return };
         if (self.files.tree.root_is_empty() || self.files.tree.root_has_failed())
             && !self.files.tree.is_reloading()
-            && self.content_stamp(&folder) != self.files.root_stamp.get()
+            && self.content_stamp(&folder.id) != self.files.root_stamp.get()
         {
             self.reload_tree();
         }
@@ -241,7 +270,7 @@ impl Ui {
     /// Loads the ignore file and all that is open in the tree again. Open directories stay open.
     pub fn reload_tree(&self) {
         let Some(folder) = self.current_folder().filter(|_| !self.is_paused()) else { return };
-        self.send_files(Command::LoadIgnores { folder });
+        self.send_files(FileCommand::LoadIgnores { folder });
         for load in self.files.tree.reload() {
             self.browse(Some(load));
         }
@@ -292,7 +321,7 @@ impl Ui {
 
     fn show_dirty(&self) {
         let current = self.current_folder().unwrap_or_default();
-        self.data().set_selection_dirty(self.files.is_dirty(&current));
+        self.data().set_selection_dirty(self.files.is_dirty(&current.id));
         self.data().set_applying(self.files.applying.borrow().is_some());
         for (at, mut row) in self.rows.folders.iter().enumerate() {
             let dirty = self.files.is_dirty(&row.id);
@@ -318,7 +347,7 @@ impl Ui {
                 _ => return,
             };
         self.files.applying.replace(Some((folder.clone(), rules.clone())));
-        self.send_files(Command::Apply { folder, baseline, rules });
+        self.send_files(FileCommand::Apply { folder, baseline, rules });
         self.show_dirty();
     }
 

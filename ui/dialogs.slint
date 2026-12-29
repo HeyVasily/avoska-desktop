@@ -239,6 +239,7 @@ component FolderBody inherits VerticalLayout {
                     alignment: center;
                     DeviceIcon {
                         online: device.connected && !device.paused;
+                        paused: device.paused;
                         behind: Theme.base;
                     }
                 }
@@ -466,6 +467,7 @@ export component DialogCard inherits Rectangle {
                 if root.kind == DialogKind.device: DeviceIcon {
                     size: 25px;
                     online: Data.devices[Data.subject].connected && !Data.devices[Data.subject].paused;
+                    paused: Data.devices[Data.subject].paused;
                     behind: Theme.base;
                 }
                 if root.kind == DialogKind.add-folder: Icon {

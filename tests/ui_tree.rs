@@ -4,10 +4,10 @@ use avoska_desktop::events::{Ctl, Notice};
 use avoska_desktop::gen_ui::{Data, DialogKind};
 use avoska_desktop::problem::{Msg, Problem};
 use avoska_desktop::selection::Rules;
-use avoska_desktop::state::{ConnState, Shared};
+use avoska_desktop::state::{AppState, ConnState, Shared};
 use avoska_desktop::types::BrowseEntry;
 use avoska_desktop::ui::Ui;
-use avoska_desktop::worker::{Command, Reply, Selection};
+use avoska_desktop::worker::{Command, FileCommand, FolderRef, Reply, Selection};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use serde_json::json;
 use slint::platform::{Key, WindowEvent};
@@ -20,7 +20,7 @@ struct Test {
     ui: Rc<Ui>,
     shared: Arc<Shared>,
     /// The requests for the thread that works on files.
-    commands: mpsc::Receiver<Command>,
+    commands: mpsc::Receiver<FileCommand>,
     _config: mpsc::Receiver<Command>,
     _ctl: mpsc::Receiver<Ctl>,
 }
@@ -51,10 +51,14 @@ fn open(entries: Vec<BrowseEntry>, selection: Selection) -> Test {
     let test = Test { ui, shared, commands, _config, _ctl };
     test.ui.show();
     test.data().invoke_open_dialog(DialogKind::Files, 0);
-    assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "f"));
-    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection });
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { folder } if folder == f()));
+    test.ui.on_reply(Reply::Ignores { folder: f(), selection });
     test.answer("", entries);
     test
+}
+
+fn f() -> FolderRef {
+    FolderRef { id: "f".into(), ..Default::default() }
 }
 
 fn system(text: &str) -> Problem {
@@ -70,13 +74,13 @@ impl Test {
         Data::get(&self.ui.window)
     }
 
-    fn command(&self) -> Command {
+    fn command(&self) -> FileCommand {
         self.commands.try_recv().expect("a command for the worker")
     }
 
     /// Answers the request for this directory.
     fn answer(&self, expected: &str, entries: Vec<BrowseEntry>) {
-        let Command::Browse { folder, prefix, request } = self.command() else {
+        let FileCommand::Browse { folder, prefix, request } = self.command() else {
             panic!("not a request for a directory")
         };
         assert_eq!(prefix, expected);
@@ -84,7 +88,7 @@ impl Test {
     }
 
     fn fail(&self, expected: &str) {
-        let Command::Browse { folder, prefix, request } = self.command() else {
+        let FileCommand::Browse { folder, prefix, request } = self.command() else {
             panic!("not a request for a directory")
         };
         assert_eq!(prefix, expected);
@@ -173,7 +177,7 @@ fn keyboard_walks_through_the_tree() {
     test.key(Key::Home);
     assert_eq!(row(), 0);
     test.key(Key::Return);
-    assert!(matches!(test.command(), Command::Browse { prefix, .. } if prefix == "a"));
+    assert!(matches!(test.command(), FileCommand::Browse { prefix, .. } if prefix == "a"));
 }
 
 #[test]
@@ -192,16 +196,18 @@ fn apply_sends_the_changes_and_discard_drops_them() {
     test.data().invoke_open_dialog(DialogKind::Files, 1);
     assert!(!test.data().get_selection_dirty());
     test.data().invoke_open_dialog(DialogKind::Files, 0);
-    assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "g"));
-    assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "f"));
-    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { folder } if folder.id == "g"));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { folder } if folder == f()));
+    test.ui.on_reply(Reply::Ignores { folder: f(), selection: unlocked() });
     test.answer("", vec![dir("a"), file("b")]);
     assert_eq!(test.element("b").accessible_checked(), Some(false));
 
     apply().invoke_accessible_default_action();
     assert_eq!(apply().accessible_enabled(), Some(false));
-    let Command::Apply { folder, baseline, rules } = test.command() else { panic!("not applied") };
-    assert_eq!((folder.as_str(), &baseline), ("f", &Rules::default()));
+    let FileCommand::Apply { folder, baseline, rules } = test.command() else {
+        panic!("not applied")
+    };
+    assert_eq!((&folder, &baseline), (&f(), &Rules::default()));
     assert!(!rules.is_included("b"));
     let selection = Selection { rules, ..unlocked() };
     test.ui.on_reply(Reply::Applied { folder, selection, error: None });
@@ -209,15 +215,53 @@ fn apply_sends_the_changes_and_discard_drops_them() {
     assert_eq!(test.element("b").accessible_checked(), Some(false));
 }
 
+/// Changes a file in the dialog and then the folder below it.
+fn drops_the_changes(change: impl FnOnce(&mut AppState)) {
+    let test = open(vec![file("b")], unlocked());
+    test.element("b").invoke_accessible_default_action();
+    assert!(test.data().get_selection_dirty());
+    change(&mut test.shared.state());
+    test.ui.on_notice(Notice::Changed);
+    assert!(!test.data().get_selection_dirty());
+    assert!(test.data().get_message().contains("was not applied"));
+    if let Ok(command) = test.commands.try_recv() {
+        // The dialog shows the new folder, and an answer about the old one changes nothing.
+        let FileCommand::LoadIgnores { folder } = command else { panic!("not loaded") };
+        assert_ne!(folder, f());
+        test.ui.on_reply(Reply::Ignores { folder: f(), selection: unlocked() });
+        assert!(test.commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn changes_are_dropped_when_the_folder_gets_another_path() {
+    drops_the_changes(|state| state.folders.get_mut("f").unwrap().path = "/other".into());
+}
+
+#[test]
+fn changes_are_dropped_when_another_syncthing_answers() {
+    drops_the_changes(|state| state.my_id = "OTHER".into());
+}
+
+#[test]
+fn changes_are_dropped_with_the_folder() {
+    drops_the_changes(|state| drop(state.folders.remove("f")));
+}
+
+#[test]
+fn names_of_files_are_shown_on_one_line_and_requested_as_they_are() {
+    let test = open(vec![dir("a\nb\u{202e}c")], unlocked());
+    assert_eq!(test.names(), ["a bc"]);
+    test.data().invoke_tree_toggle_expand(0);
+    test.answer("a\nb\u{202e}c", vec![]);
+}
+
 #[test]
 fn a_failed_save_keeps_the_changes_unless_they_are_outdated() {
     let test = open(vec![file("b")], unlocked());
     test.element("b").invoke_accessible_default_action();
-    let failed = |selection| Reply::Applied {
-        folder: "f".into(),
-        selection,
-        error: Some(system("no connection")),
-    };
+    let failed =
+        |selection| Reply::Applied { folder: f(), selection, error: Some(system("no connection")) };
     let locked = Selection { locked: Some(system("no connection")), ..unlocked() };
     test.ui.on_reply(failed(locked));
     assert!(test.data().get_selection_dirty());
@@ -260,11 +304,11 @@ fn an_empty_top_level_is_loaded_again_when_the_content_changes() {
     content_changed(&test, 1);
     assert!(test.commands.try_recv().is_err(), "nothing is loaded for a hidden window");
     test.ui.show();
-    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
     // The next change comes before the answer, which is still empty.
     content_changed(&test, 2);
     test.answer("", vec![]);
-    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
     test.answer("", vec![file("new")]);
     assert_eq!(test.names(), ["new"]);
     content_changed(&test, 3);
@@ -284,12 +328,12 @@ fn a_failed_top_level_can_be_loaded_again() {
     test.shared.state().folders.get_mut("f").unwrap().paused = false;
     test.ui.on_notice(Notice::Changed);
     test.command();
-    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
+    test.ui.on_reply(Reply::Ignores { folder: f(), selection: unlocked() });
     test.fail("");
     assert_eq!(test.data().get_tree_placeholder(), "The content could not be loaded.");
     test.element("Refresh the files").invoke_accessible_default_action();
     test.command();
-    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
+    test.ui.on_reply(Reply::Ignores { folder: f(), selection: unlocked() });
     test.answer("", vec![file("a")]);
     assert_eq!(test.names(), ["a"]);
     assert!(test.commands.try_recv().is_err(), "the top level was requested twice");
@@ -301,7 +345,7 @@ fn refresh_retries_a_failed_directory() {
     test.element("d").invoke_accessible_expand_action();
     test.fail("d");
     test.element("Refresh the files").invoke_accessible_default_action();
-    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
     test.answer("", vec![dir("d"), dir("closed")]);
     test.answer("d", vec![file("in")]);
     assert_eq!(test.names(), ["d", "in", "closed"]);
@@ -330,8 +374,9 @@ fn a_top_level_that_failed_across_a_reconnect_is_loaded_again() {
     test.shared.state().connects += 1;
     test.ui.on_notice(Notice::Changed);
     test.fail("");
-    let left: Vec<Command> = test.commands.try_iter().collect();
-    let browses = left.iter().filter(|command| matches!(command, Command::Browse { .. })).count();
+    let left: Vec<FileCommand> = test.commands.try_iter().collect();
+    let browses =
+        left.iter().filter(|command| matches!(command, FileCommand::Browse { .. })).count();
     assert_eq!(browses, 1, "the retry");
 }
 
@@ -349,7 +394,7 @@ fn every_reconnect_loads_the_folder_again() {
     };
     for name in ["b", "c"] {
         reconnect();
-        assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+        assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
         test.answer("", vec![file(name)]);
         assert_eq!(test.names(), [name]);
     }
@@ -361,7 +406,7 @@ fn every_reconnect_loads_the_folder_again() {
     reconnect();
     assert!(test.commands.try_recv().is_err());
     test.ui.show();
-    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
 }
 
 #[test]
@@ -373,9 +418,9 @@ fn refresh_keeps_open_directories_and_changes() {
     }
     test.element("in").invoke_accessible_default_action();
     test.element("Refresh the files").invoke_accessible_default_action();
-    assert!(matches!(test.command(), Command::LoadIgnores { .. }));
+    assert!(matches!(test.command(), FileCommand::LoadIgnores { .. }));
     assert_eq!(test.names(), ["d", "in", "gone", "old", "x"], "shown until the answer comes");
-    test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
+    test.ui.on_reply(Reply::Ignores { folder: f(), selection: unlocked() });
     test.answer("", vec![dir("d"), dir("new"), file("x")]);
     test.answer("d", vec![file("added"), file("in")]);
     // This directory is gone, so nobody has to know that it cannot be loaded.
@@ -393,9 +438,9 @@ fn applying_to_a_paused_folder_says_that_it_is_saved() {
     test.shared.state().folders.get_mut("f").unwrap().paused = true;
     test.ui.on_notice(Notice::Changed);
     test.element("Apply").invoke_accessible_default_action();
-    let Command::Apply { rules, .. } = test.command() else { panic!("nothing to apply") };
+    let FileCommand::Apply { rules, .. } = test.command() else { panic!("nothing to apply") };
     let selection = Selection { rules, ..unlocked() };
-    test.ui.on_reply(Reply::Applied { folder: "f".into(), selection, error: None });
+    test.ui.on_reply(Reply::Applied { folder: f(), selection, error: None });
     assert!(test.commands.try_recv().is_err(), "nothing is loaded from a paused folder");
     assert!(test.data().get_tree_placeholder().contains("The selection is saved"));
     assert_eq!(test.data().get_message(), "");
@@ -407,14 +452,14 @@ fn a_change_made_while_applying_is_kept() {
     let test = open(vec![file("a"), file("b")], unlocked());
     test.element("a").invoke_accessible_default_action();
     test.element("Apply").invoke_accessible_default_action();
-    let Command::Apply { rules, .. } = test.command() else { panic!("nothing to apply") };
+    let FileCommand::Apply { rules, .. } = test.command() else { panic!("nothing to apply") };
     test.element("a").invoke_accessible_default_action();
     let selection = Selection { rules, ..unlocked() };
-    test.ui.on_reply(Reply::Applied { folder: "f".into(), selection, error: None });
+    test.ui.on_reply(Reply::Applied { folder: f(), selection, error: None });
     assert_eq!(test.element("a").accessible_checked(), Some(true));
     assert!(test.data().get_selection_dirty(), "the way back is not saved yet");
     test.element("Apply").invoke_accessible_default_action();
-    let Command::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
+    let FileCommand::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
     assert!(!baseline.is_included("a") && rules.is_empty());
 }
 
@@ -426,7 +471,7 @@ fn patterns_after_the_block_are_explained_and_apply_moves_it() {
     let test = open(vec![file("a")], selection);
     assert!(test.data().get_tree_notice().contains("checkboxes win"));
     test.element("Apply").invoke_accessible_default_action();
-    let Command::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
+    let FileCommand::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
     assert_eq!(baseline, rules);
 }
 

@@ -115,6 +115,10 @@ class Desktop:
             self.env["HOME"] = self.home.name
             # Every real home has it, and the autostart library creates only the directory below.
             (Path(self.home.name) / "Library").mkdir()
+        elif sys.platform == "win32":
+            # Where the application keeps its file.
+            self.env["APPDATA"] = str(Path(self.home.name) / "Roaming")
+            Path(self.env["APPDATA"]).mkdir()
 
     def __enter__(self):
         return self
@@ -188,6 +192,15 @@ class Desktop:
         user32.SetForegroundWindow(wintypes.HWND(window))
         time.sleep(0.3)
         assert user32.GetForegroundWindow() == window, "cannot bring the window to the front"
+
+    def fill_screen(self, app):
+        """The window opens in its usual size also when the screen is smaller. Then a part of it is
+        outside, where no change can be seen."""
+        import ctypes
+        from ctypes import wintypes
+        window = wait_for("the window", lambda: self.window(app))
+        ctypes.windll.user32.ShowWindow(wintypes.HWND(window), 3)  # SW_MAXIMIZE
+        time.sleep(1)
 
     def close(self, app):
         """What a click on the close button of the window does. Needs no focus."""

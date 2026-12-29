@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
@@ -9,7 +9,7 @@ import { DeviceList } from "lists.slint";
 import { DialogCard, MessageBar } from "dialogs.slint";
 import { Tray } from "tray.slint";
 
-export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Msg, PauseAction, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
+export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
 
 component Heading inherits Text {
     color: Theme.ink;
@@ -84,7 +84,7 @@ component StatusBanner inherits Rectangle {
                 icon-size: 16px;
                 icon: Data.pause-action == PauseAction.resume ? Icons.play : Icons.pause;
                 label: Data.pause-action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
-                clicked => { Data.pause(); }
+                clicked => { Data.pause(Data.pause-action); }
             }
         }
         if root.transfer: HorizontalLayout {
@@ -107,8 +107,8 @@ component StatusBanner inherits Rectangle {
             spacing: 6px;
             accessible-role: text;
             accessible-label: root.banner.kind == BannerKind.sending
-                ? @tr("{0} to {1}, {2} left", root.banner.folder, root.banner.device, Strings.size(root.banner.left))
-                : @tr("Receiving {0}, {1} left", root.banner.folder, Strings.size(root.banner.left));
+                ? @tr("{0} to {1}, {2} left", root.banner.folder, root.banner.device, Strings.left(root.banner.left))
+                : @tr("Receiving {0}, {1} left", root.banner.folder, Strings.left(root.banner.left));
             Label {
                 text: root.banner.kind == BannerKind.sending ? root.banner.folder : @tr("Receiving {}", root.banner.folder);
                 font-size: 13px;
@@ -127,8 +127,8 @@ component StatusBanner inherits Rectangle {
                 font-size: 13px;
                 color: Theme.sub;
             }
-            if root.banner.left.value > 0: Label {
-                text: @tr("· {} left", Strings.size(root.banner.left));
+            if root.banner.percent < 100: Label {
+                text: @tr("· {} left", Strings.left(root.banner.left));
                 font-size: 13px;
                 color: Theme.sub;
                 overflow: clip;
@@ -249,6 +249,7 @@ component NoFolders inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: center;
+        spacing: 9px;
         Btn {
             text: @tr("Add folder");
             icon: Icons.plus;
@@ -260,6 +261,13 @@ component NoFolders inherits VerticalLayout {
                     self.take-focus();
                 }
             }
+        }
+        // It is in the banner when there are folders.
+        if Data.pause-action != PauseAction.none: Btn {
+            text: Data.pause-action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
+            icon: Data.pause-action == PauseAction.resume ? Icons.play : Icons.pause;
+            has-icon: true;
+            clicked => { Data.pause(Data.pause-action); }
         }
     }
 }

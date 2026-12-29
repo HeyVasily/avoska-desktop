@@ -39,7 +39,8 @@ export global Data {
 
     callback open-dialog(DialogKind, int);
     callback close-dialog();
-    callback pause();
+    // With the action that was shown.
+    callback pause(PauseAction);
     callback retry();
     callback pick-folder();
     callback autostart-toggled(bool);

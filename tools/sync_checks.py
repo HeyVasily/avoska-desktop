@@ -287,7 +287,7 @@ def table_shows_every_state(test, version):
     broken = pair.folder("broken")
     broken.scan()
     delete(broken.here / ".stfolder")
-    pair.one.scan("broken")
+    pair.one.scan("broken", has_error=True)
     pair.one.add_folder("asked", "Asked", test.dir / "asked-here", [pair.ids[1]])
     pair.one.add_folder("alone", "Alone", test.dir / "alone")
     pair.two.add_folder("offered", "Offered", test.dir / "offered-there", [pair.ids[0]])

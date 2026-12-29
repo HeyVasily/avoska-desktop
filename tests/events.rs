@@ -7,8 +7,9 @@ use avoska_desktop::events::{Ctl, Notice, Watcher};
 use avoska_desktop::local::Local;
 use avoska_desktop::locate::Locator;
 use avoska_desktop::problem::{Msg, Problem};
+use avoska_desktop::selection::Rules;
 use avoska_desktop::state::{CellState, ConnState, FolderState, PauseAction, Shared};
-use avoska_desktop::worker::{self, Command, Reply};
+use avoska_desktop::worker::{self, Command, FileCommand, FolderRef, Reply};
 use common::{Syncthing, wait_for};
 use serde_json::json;
 use std::sync::{Arc, Mutex, mpsc};
@@ -46,6 +47,34 @@ impl Running {
         wait_for(&format!("{state:?}"), || {
             self.shared.state().folders.get("f").is_some_and(|folder| folder.state() == state)
         });
+    }
+
+    /// Ends the thread. It is waiting for an event, so it gets one.
+    fn stop(self, syncthing: &Syncthing) {
+        self.ctl.send(Ctl::Quit).unwrap();
+        let own = format!("/rest/config/devices/{}", syncthing.id());
+        syncthing.request("PATCH", &own, json!({ "name": "stopping" }));
+        self.thread.join().unwrap();
+        syncthing.request("PATCH", &own, json!({ "name": "stopped" }));
+    }
+
+    fn action(&self) -> PauseAction {
+        self.shared.state().tray().action
+    }
+
+    /// Everything that happens during `task` reaches the event thread in one answer.
+    fn in_one_batch(&self, syncthing: &Syncthing, task: impl FnOnce()) {
+        self.shared.set_visible(true);
+        // The thread stops at its next notice.
+        let notices = self.notices.lock().unwrap();
+        syncthing.request(
+            "POST",
+            "/rest/config/folders",
+            json!({ "id": "wake", "path": syncthing.folder_path().with_file_name("wake") }),
+        );
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        task();
+        drop(notices);
     }
 
     fn failures(&self) -> usize {
@@ -127,14 +156,14 @@ fn resume_leaves_a_pause_of_the_user_alone() {
     let running = watch_with(&one, local());
     running.shared.set_visible(true);
     running.wait_conn(ConnState::Connected);
-    let action = |running: &Running| running.shared.state().tray().action;
+    let action = Running::action;
     assert_eq!(action(&running), PauseAction::Pause);
     assert_eq!(command(&running, Command::Pause), Ok(()));
     // The reply comes after the state.
     assert_eq!((paused(), action(&running)), ((true, true), PauseAction::Resume));
 
     // Another run of the application still knows which pause is its own.
-    running.ctl.send(Ctl::Quit).unwrap();
+    running.stop(&one);
     let running = watch_with(&one, local());
     running.wait_conn(ConnState::Connected);
     assert_eq!(action(&running), PauseAction::Resume);
@@ -154,11 +183,81 @@ fn resume_leaves_a_pause_of_the_user_alone() {
     set(&two, false);
     wait_for("the resumed device", || action(&running) == PauseAction::Pause);
     assert_eq!(command(&running, Command::Pause), Ok(()));
-    running.ctl.send(Ctl::Quit).unwrap();
+    running.stop(&one);
     set(&two, false);
     let running = watch_with(&one, local());
     running.wait_conn(ConnState::Connected);
     assert_eq!(action(&running), PauseAction::Pause);
+    let record = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
+    assert!(!record.contains(&two), "{record}");
+
+    // Resumed and paused again before the application looks at the configuration.
+    assert_eq!(command(&running, Command::Pause), Ok(()));
+    assert_eq!(action(&running), PauseAction::Resume);
+    running.in_one_batch(&one, || {
+        set(&two, false);
+        set(&two, true);
+    });
+    wait_for("the pause of the user", || action(&running) == PauseAction::None);
+}
+
+/// The file says that a device is paused here which is not or not any more.
+#[test]
+fn a_failed_save_brings_no_old_pause_back() {
+    let (one, two) = Syncthing::pair();
+    let device = format!("/rest/config/devices/{}", two.id());
+    let set = |paused: bool| one.request("PATCH", &device, json!({ "paused": paused }));
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let running = watch_with(&one, Local::load(Some(app.join("state.json"))));
+    running.wait_conn(ConnState::Connected);
+    assert_eq!(command(&running, Command::Pause), Ok(()));
+
+    let kept = dir.path().join("kept");
+    std::fs::rename(&app, &kept).unwrap();
+    std::fs::write(&app, "").unwrap();
+    let is_paused = || running.shared.state().devices.values().all(|it| it.paused);
+    set(false);
+    wait_for("the report", || {
+        let notices = running.notices.lock().unwrap();
+        notices
+            .iter()
+            .any(|it| matches!(it, Notice::NotSaved(problem) if problem.what == Msg::LocalFile))
+    });
+    set(true);
+    wait_for("the paused device", is_paused);
+    assert_eq!(command(&running, Command::Resume).unwrap_err().what, Msg::LocalFile);
+    assert!(is_paused() && running.action() == PauseAction::None);
+
+    // The old file again, as after a crash between the record and the pause itself.
+    running.stop(&one);
+    set(false);
+    std::fs::remove_file(&app).unwrap();
+    std::fs::rename(&kept, &app).unwrap();
+    let running = watch_with(&one, Local::load(Some(app.join("state.json"))));
+    running.wait_conn(ConnState::Connected);
+    set(true);
+    wait_for("the paused device", || running.shared.state().all_paused());
+    assert_eq!(running.action(), PauseAction::None);
+}
+
+#[test]
+fn a_new_device_that_connects_at_once_is_online() {
+    let (one, two) = Syncthing::pair();
+    let id = two.id();
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    one.request("DELETE", &format!("/rest/config/devices/{id}"), json!(null));
+    wait_for("the removed device", || running.shared.state().devices.is_empty());
+    running.in_one_batch(&one, || {
+        let device = json!({ "deviceID": id, "name": "other", "addresses": [two.listen] });
+        one.request("POST", "/rest/config/devices", device);
+        wait_for("a connection", || one.client().connections().unwrap().connections[&id].connected);
+    });
+    wait_for("the new device", || running.shared.state().devices.contains_key(&id));
+    // Syncthing repeats the event after some seconds, which would hide a missed one.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(running.shared.state().devices[&id].connected);
 }
 
 #[test]
@@ -183,6 +282,74 @@ fn a_new_folder_is_known_when_the_reply_comes() {
     let labels: Vec<String> =
         running.shared.state().folders.values().map(|it| it.label.clone()).collect();
     assert!(labels.contains(&"New".to_owned()), "{labels:?}");
+}
+
+#[test]
+fn a_new_folder_is_shared_with_nobody_and_overlaps_with_no_other() {
+    let one = Syncthing::start();
+    let other = Syncthing::stopped().configured_id();
+    one.request("POST", "/rest/config/devices", json!({ "deviceID": other }));
+    let devices = json!({ "devices": [{ "deviceID": other }] });
+    one.request("PATCH", "/rest/config/defaults/folder", devices);
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let base = one.folder_path();
+    std::fs::create_dir_all(base.join("photos/2025")).unwrap();
+    let add = |path: &std::path::Path| {
+        let path = path.to_str().unwrap().to_owned();
+        command(&running, Command::AddFolder { label: "New".into(), path })
+    };
+    assert_eq!(add(&base.join("photos")), Ok(()));
+    let folders = one.client().config().unwrap().folders;
+    let new = folders.iter().find(|it| it.label == "New").unwrap();
+    let shares: Vec<_> = new.devices.iter().map(|it| it.device_id.as_str()).collect();
+    assert_eq!(shares, [one.id()], "only this computer");
+
+    let overlaps = || Err(Problem::new(Msg::PathOverlaps, "New"));
+    for path in ["photos", "photos/2025", "photos/new", ""] {
+        assert_eq!(add(&base.join(path)), overlaps(), "{path}");
+    }
+    assert_eq!(add(&base.join("photos 2")), Ok(()), "only a part of the name is the same");
+    // Syncthing does not run here with another home directory.
+    let home = std::path::PathBuf::from(one.client().system_status().unwrap().tilde);
+    let name = format!("~/{}", one.id());
+    one.request(
+        "POST",
+        "/rest/config/folders",
+        json!({ "id": "tilde", "label": "New", "path": name, "paused": true }),
+    );
+    assert_eq!(add(&home.join(one.id()).join("in")), overlaps());
+}
+
+#[test]
+fn a_selection_is_only_written_for_the_folder_it_was_made_for() {
+    let one = Syncthing::start();
+    one.add_folder(&[]);
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let path = running.shared.state().folders["f"].path.clone();
+    let folder = FolderRef { syncthing: one.id(), id: "f".into(), path };
+    let apply = |folder: FolderRef| {
+        let mut rules = Rules::default();
+        rules.set("a", false);
+        let (commands, commands_rx) = mpsc::channel();
+        let (replies, replies_rx) = mpsc::channel();
+        commands.send(FileCommand::Apply { folder, baseline: Rules::default(), rules }).unwrap();
+        drop(commands);
+        worker::run_files(running.shared.clone(), commands_rx, |it| replies.send(it).unwrap());
+        let Reply::Applied { error, .. } = replies_rx.try_recv().unwrap() else {
+            panic!("no answer")
+        };
+        error.map(|it| it.what)
+    };
+    let elsewhere = FolderRef { path: "/other".into(), ..folder.clone() };
+    let another_syncthing = FolderRef { syncthing: "OTHER".into(), ..folder.clone() };
+    for wrong in [elsewhere, another_syncthing] {
+        assert_eq!(apply(wrong), Some(Msg::FolderReplaced));
+        assert_eq!(one.read(".stignore"), None);
+    }
+    assert_eq!(apply(folder), None);
+    assert!(one.read(".stignore").is_some());
 }
 
 /// The other device accepts a folder after the application was started, and goes away.

@@ -13,6 +13,7 @@ component DeviceItem inherits Rectangle {
     in property <string> end;
     in property <bool> own;
     in property <bool> online;
+    in property <bool> paused;
     in property <bool> current;
     in property <int> index;
     callback opened();
@@ -45,6 +46,7 @@ component DeviceItem inherits Rectangle {
                     icon-color: Theme.blue;
                     has-dot: !root.own;
                     online: root.online;
+                    paused: root.paused;
                 }
             }
         }
@@ -162,6 +164,7 @@ export component DeviceList inherits Rectangle {
                     state-detail: parent.own ? "" : Strings.device-detail(parent.device);
                     end: parent.own ? @tr("Show ID") : Strings.folder-count(parent.device.folders);
                     online: parent.device.connected && !parent.device.paused;
+                    paused: !parent.own && parent.device.paused;
                     opened => {
                         Input.keyboard = false;
                         scope.focus();
