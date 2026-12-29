@@ -38,23 +38,28 @@ def patching_the_devices_of_a_folder(test, version):
             return {entry["deviceID"]: (entry["introducedBy"], entry["encryptionPassword"])
                     for entry in syncthing.get(folder)["devices"]}
         secret, nothing = (nas, "a secret"), ("", "")
-        assert patch([{"deviceID": own}, {"deviceID": nas}, {
-            "deviceID": vault, "introducedBy": nas, "encryptionPassword": "a secret"}])[vault] == secret
+        shares = patch([{"deviceID": own}, {"deviceID": nas}, {
+            "deviceID": vault, "introducedBy": nas, "encryptionPassword": "a secret"}])
+        assert shares[vault] == secret
         complete = syncthing.get(folder)["devices"]
         expected = {own: nothing, nas: nothing, vault: secret}
-        assert patch([*complete, {"deviceID": guest}]) == expected | {guest: nothing}
-        assert patch(complete) == expected
+        shares = patch([*complete, {"deviceID": guest}])
+        assert shares == expected | {guest: nothing}
+        shares = patch(complete)
+        assert shares == expected
         syncthing.request("PATCH", folder, {"label": "Another label"})
         assert syncthing.get(folder)["devices"] == complete
 
         # Another device at the place of the vault gets its password.
         order = [entry["deviceID"] for entry in complete]
         replaced = [guest if device == vault else device for device in order]
-        assert patch([{"deviceID": device} for device in replaced]) == {own: nothing, nas: nothing, guest: secret}
+        shares = patch([{"deviceID": device} for device in replaced])
+        assert shares == {own: nothing, nas: nothing, guest: secret}
         patch(complete)
         moved = [vault, *(device for device in order if device != vault)]
         inherited = [(entry["introducedBy"], entry["encryptionPassword"]) for entry in complete]
-        assert patch([{"deviceID": device} for device in moved]) == dict(zip(moved, inherited))
+        shares = patch([{"deviceID": device} for device in moved])
+        assert shares == dict(zip(moved, inherited))
 
 
 @rest_check
@@ -161,31 +166,29 @@ def share(pair, folder, *devices):
 
 @rest_check
 def state_of_an_offer(test, version):
-    """What `one` learns about a folder that it offers. The acceptance comes as an event."""
+    """What `one` learns about a folder that it offers, up to the acceptance only from events."""
     pair = Pair(test, version)
-    pair.one.events("FolderCompletion")
-    write(test.dir / "offer-here/some.txt", "text")
-    pair.link.cut()
-    pair.wait_connected(False)
-    pair.one.add_folder("offer", "Offer", test.dir / "offer-here", [pair.ids[1]])
-    assert completion(pair, "offer") == ("unknown", 0)
-    pair.link.restore()
-    pair.wait_connected()
-    # As soon as the other device has answered: nobody has decided there yet.
-    wait_completion(pair, "offer", "notSharing", known=False)
-
-    last = pair.one.events("FolderCompletion")[-1]["id"]
-    pair.two.add_folder("offer", "Offer", test.dir / "offer-there", [pair.ids[0]])
+    last = max((event["id"] for event in pair.one.events("FolderCompletion")), default=0)
     seen = []
 
-    def accepted():
-        nonlocal last
-        for event in pair.one.events("FolderCompletion", since=last, wait=1):
-            last = event["id"]
-            if (event["data"]["folder"], event["data"]["device"]) == ("offer", pair.ids[1]):
-                seen.append((event["data"]["remoteState"], event["data"]["sequence"] > 0, event["data"]["completion"]))
-        return ("valid", True, 100) in seen
-    wait_for(lambda: f"the acceptance and the files as events, last seen {seen}", accepted, 60)
+    def wait_event(*expected):
+        def reached():
+            nonlocal last
+            for event in pair.one.events("FolderCompletion", since=last, wait=1):
+                last, data = event["id"], event["data"]
+                if (data["folder"], data["device"]) == ("offer", pair.ids[1]):
+                    seen.append((data["remoteState"], data["sequence"] > 0, data["completion"]))
+            return expected in seen
+        wait_for(lambda: f"the event {expected}, last seen {seen}", reached, 60)
+
+    write(test.dir / "offer-here/some.txt", "text")
+    pair.one.add_folder("offer", "Offer", test.dir / "offer-here", [pair.ids[1]])
+    # The state is `unknown` until the other device has answered. With a connection that is too short
+    # to be certain to see it. `notSharing` follows before anybody has decided there.
+    wait_event("notSharing", False, 0)
+    assert {state for state, *_ in seen} <= {"unknown", "notSharing"}, seen
+    pair.two.add_folder("offer", "Offer", test.dir / "offer-there", [pair.ids[0]])
+    wait_event("valid", True, 100)
 
     for paused, state in ((True, "paused"), (False, "valid")):
         pair.two.request("PATCH", "/rest/config/folders/offer", {"paused": paused})
@@ -193,6 +196,9 @@ def state_of_an_offer(test, version):
     pair.link.cut()
     pair.wait_connected(False)
     wait_completion(pair, "offer", "unknown", known=True)
+    # Without a connection it is certain to stay `unknown`.
+    pair.one.add_folder("later", "Later", test.dir / "later-here", [pair.ids[1]])
+    wait_completion(pair, "later", "unknown", known=False)
 
 
 @rest_check

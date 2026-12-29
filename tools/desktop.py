@@ -240,6 +240,9 @@ class NoDesktop(Desktop):
     def screen_size(self):
         return None
 
+    def screenshot(self, name):
+        """Nothing: the screen belongs to somebody else."""
+
 
 def windows_tray_buttons():
     """The number of icons in the notification area, also of those behind the arrow."""

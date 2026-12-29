@@ -30,6 +30,18 @@ fn binary() -> PathBuf {
     path
 }
 
+/// Without the variables of Syncthing: they win over its options and its configuration, for
+/// example `STGUIADDRESS` over the loopback address.
+fn syncthing_command() -> Command {
+    let mut command = Command::new(binary());
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_uppercase().starts_with("ST") {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
 fn free_port() -> u16 {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
@@ -56,7 +68,7 @@ impl Syncthing {
     pub fn stopped() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
-        let generated = Command::new(binary())
+        let generated = syncthing_command()
             .args(["generate", "--no-port-probing", "--home"])
             .arg(&home)
             .output()
@@ -94,7 +106,7 @@ impl Syncthing {
     }
 
     pub fn run_with(&mut self, env: &[(&str, std::ffi::OsString)]) {
-        let mut command = Command::new(binary());
+        let mut command = syncthing_command();
         command
             .args(["serve", "--no-browser", "--no-restart", "--no-upgrade", "--home"])
             .arg(self.home())

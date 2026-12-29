@@ -115,16 +115,20 @@ def sync_selection_and_modes(test, version):
     selected = pair.folder("selection")
     here, there = selected.here, selected.there
     # As a pattern the first name would match the second, and the third the fourth.
-    for name in ("[ab].txt", "a.txt", "Öl {1,2} !/old.txt", "Öl 1 !/old.txt", "gone.txt"):
+    for name in ("[ab].txt", "a.txt", "Öl {1,2} !/old.txt", "Öl 1 !/old.txt", "gone.txt", "mine.txt"):
         write(there / name, f"first {name}")
     selected.expect_same_as(there)
     pair.open_window()
     pair.show(selected)
-    unchecked = "[ab].txt", "Öl {1,2} !", "gone.txt"
+    unchecked = "[ab].txt", "Öl {1,2} !", "gone.txt", "mine.txt"
     pair.toggle(*unchecked)
     pair.apply()
     selected.expect_same_as(there)
 
+    first = tree(here)
+    mine = "mine.txt", "Öl {1,2} !/new here.txt"
+    for name in mine:
+        write(here / name, f"second {name}, made here")
     kept = tree(here)
     for name in ("[ab].txt", "Öl {1,2} !/old.txt", "Öl {1,2} !/new.txt"):
         write(there / name, f"second {name}")
@@ -133,25 +137,32 @@ def sync_selection_and_modes(test, version):
     # Later than the changes above, so when these have arrived the others had their chance.
     for name in ("a.txt", "Öl 1 !/old.txt"):
         write(there / name, f"second {name}")
+    write(here / "sent.txt", "from here")
+    sent = {"sent.txt": tree(here)["sent.txt"]}
+    now = tree(there) | sent
     selected.scan()
-    now = tree(there)
     still_synced = {name: now[name] for name in ("a.txt", "Öl 1 !/old.txt")}
-    selected.expect(kept | still_synced, now)
+    selected.expect(kept | still_synced | sent, now)
 
     pair.toggle(*unchecked)
     pair.apply()
     selected.scan()
+    now |= {name: kept[name] for name in mine}
+    # Changed here while unchecked: a conflict with the content there, which is older and gets the copy.
+    copies = {"mine.txt": first["mine.txt"]}
     if version.startswith("v1."):
         # Syncthing 1.x does not say which content its change replaces. The local one is kept as well,
         # and a file that was deleted there comes back.
         selected.expect(now | {"gone.txt": kept["gone.txt"]},
-                        copies={name: kept[name] for name in ("[ab].txt", "Öl {1,2} !/old.txt")})
+                        copies=copies | {name: kept[name] for name in ("[ab].txt", "Öl {1,2} !/old.txt")})
     else:
-        selected.expect(now, copies={"gone.txt": kept["gone.txt"]})
+        selected.expect(now, copies=copies | {"gone.txt": kept["gone.txt"]})
 
     send = pair.folder("send", "sendonly")
     write(send.here / "own.txt", "first")
     write(send.here / "both.txt", "first")
+    send.expect_same_as(send.here)
+    use_in_the_window(pair, send, "own.txt")
     send.expect_same_as(send.here)
     own = tree(send.here)
     write(send.there / "both.txt", "changed there")
@@ -167,6 +178,8 @@ def sync_selection_and_modes(test, version):
     write(receive.there / "foreign.txt", "first")
     write(receive.there / "both.txt", "first")
     receive.expect_same_as(receive.there)
+    use_in_the_window(pair, receive, "foreign.txt")
+    receive.expect_same_as(receive.there)
     foreign = tree(receive.there)
     write(receive.here / "both.txt", "changed here")
     write(receive.here / "own.txt", "from here")
@@ -176,6 +189,16 @@ def sync_selection_and_modes(test, version):
     write(receive.there / "foreign.txt", "second")
     receive.scan()
     receive.expect(own | {"foreign.txt": tree(receive.there)["foreign.txt"]}, tree(receive.there))
+    for folder, kind in ((send, "sendonly"), (receive, "receiveonly")):
+        assert pair.one.get(f"/rest/config/folders/{folder.id}")["type"] == kind, "the type has changed"
+
+
+def use_in_the_window(pair, folder, name):
+    """Shows the folder, unchecks the item `name` and checks it again."""
+    pair.show(folder)
+    for _ in range(2):
+        pair.toggle(name)
+        pair.apply()
 
 
 @sync_check
@@ -191,7 +214,8 @@ def sync_interrupted(test, version):
     def start_transfer(source, target, name):
         write(source / name, os.urandom(BIG))
         pair.link.hold_after(BIG // 4)
-        folder.scan()
+        # Only the source: the other device can be in the middle of the transfer at once, and stays there.
+        (pair.one if source == folder.here else pair.two).scan(folder.id)
         seen = []
 
         def halfway():

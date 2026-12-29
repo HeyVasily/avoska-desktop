@@ -27,6 +27,12 @@ def binary(version=None):
     return str(path)
 
 
+def clean_environment():
+    """Without the variables of Syncthing: they win over its options and its configuration, for example
+    STGUIADDRESS over the loopback address."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("ST")}
+
+
 def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -71,13 +77,14 @@ class Syncthing:
         self.dir = Path(directory)
         self.home = self.dir / "home"
         self.process = None
+        self.timeout = 30  # seconds for an answer; a huge folder needs more
         if not (self.home / "config.xml").exists():
             self.home.mkdir(parents=True)
             # Syncthing 1.x would also create a folder in the real home of the user.
             options = ["--skip-port-probing", "--no-default-folder"] if (version or "").startswith("v1.") \
                 else ["--no-port-probing"]
             subprocess.run([self.binary, "generate", "--home", str(self.home), *options],
-                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                           env=clean_environment(), check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         config = self.home / "config.xml"
         self.port, self.listen_port = free_port(), free_port()
         xml = config.read_text(encoding="utf-8")
@@ -95,7 +102,7 @@ class Syncthing:
         with open(self.dir / "syncthing.log", "ab") as log:
             self.process = subprocess.Popen(
                 [self.binary, "serve", "--home", str(self.home), "--no-browser", "--no-restart", "--no-upgrade"],
-                stdout=log, stderr=log)
+                env=clean_environment(), stdout=log, stderr=log)
         wait_for("Syncthing to start", self.healthy, 60)
         return self
 
@@ -110,7 +117,7 @@ class Syncthing:
             stop_tree(self.process)
             self.process = None
 
-    def request(self, method, path, body=None, timeout=600, **query):
+    def request(self, method, path, body=None, **query):
         url = f"http://127.0.0.1:{self.port}{path}"
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -119,7 +126,7 @@ class Syncthing:
                                          method=method)
         # An empty handler: no proxy from the environment.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        with opener.open(request, timeout=timeout) as answer:
+        with opener.open(request, timeout=self.timeout) as answer:
             text = answer.read()
         return json.loads(text) if text.strip() else None
 
@@ -165,11 +172,12 @@ class Syncthing:
         return wait_for(lambda: f"folder {folder} to be scanned and idle, last seen {status and status['state']}", idle,
                         seconds, 0.2)
 
-    def scan(self, folder):
+    def scan(self, folder, has_error=False):
+        """Returns after the scan. Syncthing answers 500 for a folder that `has_error`."""
         try:
             self.request("POST", "/rest/db/scan", folder=folder)
         except urllib.error.HTTPError as error:
-            if error.code != 500:  # a folder with an error
+            if not (has_error and error.code == 500):
                 raise
 
 

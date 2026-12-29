@@ -125,7 +125,12 @@ class Link:
         self.sockets = set()
         self.up, self.closed, self.holding = True, False, False
         self.left = None  # bytes that may still pass; None is no limit
-        threading.Thread(target=self.accept, daemon=True).start()
+        self.threads = []
+        self.start(self.accept)
+
+    def start(self, task, *arguments):
+        self.threads.append(threading.Thread(target=task, args=arguments, daemon=True))
+        self.threads[-1].start()
 
     def accept(self):
         with self.listener:
@@ -147,7 +152,7 @@ class Link:
                     if not self.up:
                         self.hang_up()
                 for ends in ((near, far), (far, near)):
-                    threading.Thread(target=self.relay, args=ends, daemon=True).start()
+                    self.start(self.relay, *ends)
 
     def relay(self, source, sink):
         with source:  # only its own thread closes a socket, others shut it down
@@ -205,6 +210,10 @@ class Link:
     def close(self):
         self.closed = True
         self.cut()
+        deadline = time.monotonic() + 10
+        for thread in self.threads:
+            thread.join(max(0, deadline - time.monotonic()))
+        assert not any(thread.is_alive() for thread in self.threads), "the link between the devices does not end"
 
 
 class Pair:
@@ -377,9 +386,10 @@ class SharedFolder:
         seen = None
 
         def compare(read):
-            for name, directory, expected in sides:
-                found = tree(directory, read)
-                wanted = with_copies(expected, copies or {}, found)
+            trees = [tree(directory, read) for _, directory, _ in sides]
+            for (name, _, expected), found in zip(sides, trees):
+                # The names of the copies come from one side: they have to be the same on both.
+                wanted = with_copies(expected, copies or {}, trees[0])
                 if not read:
                     wanted = {path: entry and entry[:1] for path, entry in wanted.items()}
                 if text := difference(found, wanted):

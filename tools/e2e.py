@@ -516,7 +516,7 @@ def notification(test):
     app = test.ready(one)
     (test.dir / "files/.stfolder").rename(test.dir / "marker")
     for _ in range(2):
-        one.scan("family")
+        one.scan("family", has_error=True)
     app.wait("tray", kind="Error")
     time.sleep(1)
     lines = [json.loads(line) for line in test.desktop.notifications.read_text().splitlines()
@@ -840,6 +840,7 @@ def big_folder(test):
     options = test.options
     directory = Path(options.big_folder) if options.big_folder else test.dir / "big"
     one = test.syncthing(directory=directory / "syncthing")
+    one.timeout = 600
     if not any(folder["id"] == "flat" for folder in one.get("/rest/config/folders")):
         test.result["fixture_seconds"] = round(timed(lambda: make_big_folder(one, directory, options.files)) / 1000)
     wait_for_first_scan(one, ("tree", "flat"))
@@ -1006,7 +1007,7 @@ def main():
         run_checks(options, kind, results)
     report = {"system": platform.platform(), "processors": os.cpu_count(), "suite": options.suite,
               "syncthing": json.loads((TOOLS / "syncthing-version.json").read_text())["version"],
-              "app_bytes": options.app.stat().st_size, "results": results}
+              "app_bytes": options.app.stat().st_size if options.app.exists() else None, "results": results}
     path = Path(options.output) / options.suite / "results.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
