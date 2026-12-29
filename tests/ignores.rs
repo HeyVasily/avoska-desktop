@@ -97,7 +97,11 @@ fn a_missing_folder_is_locked_and_not_created() {
     syncthing.write(".stignore", "*.tmp\n");
     syncthing.add_folder(&[]);
     let elsewhere = syncthing.dir.path().join("elsewhere");
-    std::fs::rename(syncthing.folder_path(), &elsewhere).unwrap();
+    // Windows refuses this while Syncthing reads something in the folder, as it does for a moment
+    // after the scan.
+    wait_for("the folder to be free", || {
+        std::fs::rename(syncthing.folder_path(), &elsewhere).is_ok()
+    });
     assert_locked(&syncthing, None);
     assert!(!syncthing.folder_path().exists());
     // The mount point of a disk that is not there: a directory without the marker.

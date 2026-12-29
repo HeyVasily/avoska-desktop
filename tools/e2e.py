@@ -535,7 +535,7 @@ def accessibility(test):
                            ("list item", "Laptop"), ("button", "Pause syncing"), ("button", "About"),
                            ("entry", "Name of a new folder"), ("entry", "Device ID")):
             assert (role, name) in elements, f"no {role} {name!r}"
-        documents = elements["list item", "Documents"]
+        documents = elements["check box", "Documents"]
         assert {"checkable", "checked", "enabled"} <= set(documents["states"]), documents
         assert documents["description"] == "Level 1"
         assert elements["entry", "Device ID"]["text"] == one.id()
@@ -571,14 +571,15 @@ def native_accessibility(test):
     deadline = time.monotonic() + 30
     for reads in range(1, 100):
         elements = native_elements(app, test.desktop.window(app))
+        (test.output / f"{test.name}.json").write_text(json.dumps(elements, indent=1), encoding="utf-8")
         names = {element["name"]: element for element in elements}
         missing = {"Family archive", "Documents", "readme.txt", "Pause syncing", "Apply"} - set(names)
         if not missing or time.monotonic() > deadline:
             break
         time.sleep(0.5)
     test.result["reads"] = reads
-    (test.output / f"{test.name}.json").write_text(json.dumps(elements, indent=1), encoding="utf-8")
-    assert not missing, f"not found: {missing}"
+    errors = {element["error"] for element in elements if element.get("error")}
+    assert not missing, f"not found: {missing}; errors of the elements: {errors or None}"
     assert names["Apply"]["enabled"] is False, names["Apply"]
     assert str(names["readme.txt"]["checked"]) in ("On", "1", "true", "True"), names["readme.txt"]
 
@@ -884,7 +885,7 @@ def big_folder(test):
 
 def middle_row(mcp):
     """The name of a row that is surely in view: the rows at the edges can be clipped."""
-    query = [{"matchDescendants": True}, {"matchElementAccessibleRole": "ListItem"}]
+    query = [{"matchDescendants": True}, {"matchElementAccessibleRole": "Checkbox"}]
     found = mcp.call("query_element_descendants", elementHandle=mcp.find("Files"), queryStack=query, findAll=True)
     middle = found["elementHandles"][len(found["elementHandles"]) // 2]
     return mcp.call("get_element_properties", elementHandle=middle)["accessibleLabel"]

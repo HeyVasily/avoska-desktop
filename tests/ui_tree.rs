@@ -114,7 +114,7 @@ impl Test {
 fn rows_describe_themselves_to_assistive_technology() {
     let test = open(vec![dir("photos"), file("a.txt")], unlocked());
     let photos = test.element("photos");
-    assert_eq!(photos.accessible_role(), Some(AccessibleRole::ListItem));
+    assert_eq!(photos.accessible_role(), Some(AccessibleRole::Checkbox));
     assert_eq!(photos.accessible_checkable(), Some(true));
     assert_eq!(photos.accessible_checked(), Some(true));
     assert_eq!(photos.accessible_expandable(), Some(true));

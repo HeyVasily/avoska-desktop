@@ -45,7 +45,9 @@ component TreeRowView inherits Rectangle {
     background: root.current ? Palette.selection-background.with-alpha(25%)
         : hover.has-hover ? Palette.foreground.with-alpha(5%) : transparent;
 
-    accessible-role: list-item;
+    // Not a list item: with that role a screen reader gets no check state on Windows and no name
+    // on macOS, because AccessKit then uses their place for the selection and the check state.
+    accessible-role: checkbox;
     accessible-label: root.data.name;
     accessible-description: "Level " + (root.data.depth + 1)
         + (root.data.check == 2 ? ", partly selected" : "")

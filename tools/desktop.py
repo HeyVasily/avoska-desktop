@@ -266,20 +266,37 @@ def native_elements(app, window):
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$env:WINDOW)
 $all = $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition)
-ConvertTo-Json -Compress @($all | ForEach-Object {
+ConvertTo-Json -Compress -Depth 4 @($all | ForEach-Object {
     $toggle = $null
     $has = $_.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern, [ref]$toggle)
+    $checked = $null
+    if ($has) { $checked = "$($toggle.Current.ToggleState)" }
     @{ role = $_.Current.ControlType.ProgrammaticName; name = $_.Current.Name; enabled = $_.Current.IsEnabled
-       checked = $(if ($has) { "$($toggle.Current.ToggleState)" }) }
+       checked = $checked; patterns = @($_.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName }) }
 })"""
         return json.loads(run(["powershell", "-NoProfile", "-Command", script],
                               env={**os.environ, "WINDOW": str(window)}, timeout=90))
+    # Element by element, because one that cannot be read makes `entireContents` fail as a whole.
     script = f"""
 const process = Application("System Events").processes.whose({{unixId: {app.process.pid}}})[0];
 const read = (element, name) => {{ try {{ return element[name](); }} catch (error) {{ return null; }} }};
-JSON.stringify(process.windows[0].entireContents().map(element => ({{
-    role: read(element, "role"), title: read(element, "title"), description: read(element, "description"),
-    help: read(element, "help"), enabled: read(element, "enabled"), checked: read(element, "value") }})));"""
+const attributes = element => {{
+    try {{ return element.attributes().map(it => `${{read(it, "name")}}: ${{read(it, "value")}}`); }}
+    catch (error) {{ return String(error); }}
+}};
+const found = [];
+const walk = (element, parent) => {{
+    const entry = {{
+        role: read(element, "role"), title: read(element, "title"), description: read(element, "description"),
+        help: read(element, "help"), enabled: read(element, "enabled"), checked: read(element, "value") }};
+    if (parent.title === "Files") entry.attributes = attributes(element);
+    found.push(entry);
+    let children = [];
+    try {{ children = element.uiElements(); }} catch (error) {{ entry.error = String(error); }}
+    children.forEach(child => walk(child, entry));
+}};
+walk(process.windows[0], {{}});
+JSON.stringify(found);"""
     elements = json.loads(osascript("-l", "JavaScript", "-e", script, timeout=90))
     for element in elements:
         # A text has its name in the value. The description falls back to the kind, such as "group".
