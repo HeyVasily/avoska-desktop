@@ -1,0 +1,52 @@
+[package]
+name = "avoska-desktop"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Alternative desktop client for Syncthing"
+license = "MPL-2.0"
+publish = false
+
+[features]
+# Test-only seams (scripted close and folder choice). Never part of the measured build.
+e2e-hooks = []
+
+[dependencies]
+auto-launch = "0.6.1"
+interprocess = "2.4"
+rfd = "0.18"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# No TLS and no gzip: the only peer is Syncthing on the loopback interface.
+ureq = { version = "3.6", default-features = false }
+
+[dependencies.slint]
+version = "=1.19.1"
+default-features = false
+features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "accessibility",
+    "system-tray",
+    "raw-window-handle-06",
+    "unstable-winit-030",
+]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+notify-rust = "4.19"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+tempfile = "3"
+
+[profile.release]
+strip = true

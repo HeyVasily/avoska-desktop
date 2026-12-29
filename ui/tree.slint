@@ -1,0 +1,211 @@
+import { ListView, Palette, Spinner } from "std-widgets.slint";
+import { TreeRow } from "types.slint";
+
+export component FocusFrame inherits Rectangle {
+    in property <bool> active;
+    border-width: 2px;
+    border-radius: 4px;
+    border-color: root.active ? Palette.accent-background : transparent;
+}
+
+component CheckMark inherits Rectangle {
+    in property <int> check;
+    in property <bool> enabled;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    border-width: root.check == 0 ? 1px : 0px;
+    border-color: Palette.foreground.with-alpha(root.enabled ? 60% : 25%);
+    background: root.check == 0 ? transparent
+        : root.enabled ? Palette.accent-background : Palette.foreground.with-alpha(35%);
+    if root.check == 1: Image {
+        width: 12px;
+        height: 12px;
+        source: @image-url("icons/check.svg");
+        colorize: Palette.accent-foreground;
+        accessible-role: none;
+    }
+    if root.check == 2: Rectangle {
+        width: 8px;
+        height: 2px;
+        background: Palette.accent-foreground;
+    }
+}
+
+component TreeRowView inherits Rectangle {
+    in property <TreeRow> data;
+    in property <int> index;
+    in property <int> count;
+    in property <bool> current;
+    callback pressed();
+    callback toggle-expand();
+    callback toggle-check();
+
+    height: 26px;
+    background: root.current ? Palette.selection-background.with-alpha(25%)
+        : hover.has-hover ? Palette.foreground.with-alpha(5%) : transparent;
+
+    accessible-role: list-item;
+    accessible-label: root.data.name;
+    accessible-description: "Level " + (root.data.depth + 1)
+        + (root.data.check == 2 ? ", partly selected" : "")
+        + (root.data.note != "" ? ", " + root.data.note : "");
+    accessible-enabled: root.data.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.data.check == 1;
+    accessible-expandable: root.data.is-dir;
+    accessible-expanded: root.data.expanded;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => { root.toggle-check(); }
+    accessible-action-expand => { root.toggle-expand(); }
+
+    hover := TouchArea {
+        clicked => { root.pressed(); }
+        double-clicked => { if root.data.is-dir { root.toggle-expand(); } }
+    }
+
+    HorizontalLayout {
+        padding-left: 6px + root.data.depth * 18px;
+        padding-right: 10px;
+        spacing: 6px;
+
+        Rectangle {
+            width: 16px;
+            if root.data.is-dir && !root.data.loading: Image {
+                width: 12px;
+                height: 12px;
+                source: root.data.expanded ? @image-url("icons/down.svg") : @image-url("icons/right.svg");
+                colorize: Palette.foreground;
+                accessible-role: none;
+            }
+            if root.data.loading: Spinner {
+                width: 14px;
+                height: 14px;
+                indeterminate: true;
+            }
+            if root.data.is-dir: TouchArea {
+                clicked => { root.pressed(); root.toggle-expand(); }
+            }
+        }
+        Rectangle {
+            width: 18px;
+            CheckMark {
+                check: root.data.check;
+                enabled: root.data.enabled;
+            }
+            TouchArea {
+                clicked => { root.pressed(); root.toggle-check(); }
+            }
+        }
+        Text {
+            text: root.data.name;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            font-weight: root.data.is-dir ? 600 : 400;
+            color: Palette.foreground;
+            opacity: root.data.check == 0 ? 60% : 100%;
+            accessible-role: none;
+        }
+        Text {
+            text: root.data.note != "" ? root.data.note : root.data.size;
+            vertical-alignment: center;
+            color: Palette.foreground;
+            opacity: 65%;
+            accessible-role: none;
+        }
+    }
+}
+
+export component TreeView inherits Rectangle {
+    in property <[TreeRow]> rows;
+    in-out property <int> current-row;
+    callback toggle-expand(int);
+    callback toggle-check(int);
+    pure callback parent-row(int) -> int;
+    callback moved(int);
+    callback focused(bool);
+
+    changed current-row => { root.moved(root.current-row); }
+
+    function go-to(row: int) {
+        if root.rows.length > 0 {
+            root.current-row = clamp(row, 0, root.rows.length - 1);
+            view.ensure-row-visible(root.current-row, ScrollBehavior.instant);
+        }
+    }
+
+    private property <int> page: max(1, floor(view.visible-height / 26px) - 1);
+
+    scope := FocusScope {
+        accessible-role: list;
+        accessible-label: "Files";
+        accessible-orientation: Orientation.vertical;
+        accessible-item-count: root.rows.length;
+        accessible-delegate-focus: root.current-row;
+
+        focus-changed-event => { root.focused(self.has-focus); }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.rows.length == 0 {
+                return reject;
+            }
+            if event.text == Key.UpArrow {
+                root.go-to(root.current-row - 1);
+            } else if event.text == Key.DownArrow {
+                root.go-to(root.current-row + 1);
+            } else if event.text == Key.PageUp {
+                root.go-to(root.current-row - root.page);
+            } else if event.text == Key.PageDown {
+                root.go-to(root.current-row + root.page);
+            } else if event.text == Key.Home {
+                root.go-to(0);
+            } else if event.text == Key.End {
+                root.go-to(root.rows.length - 1);
+            } else if event.text == Key.RightArrow {
+                if root.rows[root.current-row].expanded {
+                    root.go-to(root.current-row + 1);
+                } else if root.rows[root.current-row].is-dir && !root.rows[root.current-row].loading {
+                    root.toggle-expand(root.current-row);
+                }
+            } else if event.text == Key.LeftArrow {
+                if root.rows[root.current-row].expanded || root.rows[root.current-row].loading {
+                    root.toggle-expand(root.current-row);
+                } else if root.parent-row(root.current-row) >= 0 {
+                    root.go-to(root.parent-row(root.current-row));
+                }
+            } else if event.text == Key.Space {
+                root.toggle-check(root.current-row);
+            } else if event.text == Key.Return {
+                if root.rows[root.current-row].is-dir {
+                    root.toggle-expand(root.current-row);
+                }
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+
+        view := ListView {
+            // The rows are children of the focused list above, not of a second list.
+            accessible-role: none;
+            for row[index] in root.rows: TreeRowView {
+                width: view.visible-width;
+                data: row;
+                index: index;
+                count: root.rows.length;
+                current: index == root.current-row;
+                pressed => {
+                    root.current-row = index;
+                    scope.focus();
+                }
+                toggle-expand => { root.toggle-expand(index); }
+                toggle-check => { root.toggle-check(index); }
+            }
+        }
+    }
+
+    FocusFrame { active: scope.has-focus; }
+}

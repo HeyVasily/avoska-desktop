@@ -9,7 +9,9 @@ stop and ask the operator. Project parameters:
 
 - **Tasks and instructions:** the private overlay below, tasks in `private/tasks/`.
 - **Commits:** the coordinator commits and pushes the accepted candidate without asking.
-- **Checks:** none yet; add them here together with the first code.
+- **Checks:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test --locked`, `python3 tools/e2e.py --suite checks`. What they need is in the
+  [README](README.md#test). The `measure` suite runs only in its workflow.
 
 ## Private overlay
 

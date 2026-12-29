@@ -1,0 +1,219 @@
+//! An isolated Syncthing: a temporary home, loopback addresses only, everything that talks to
+//! other hosts switched off.
+#![allow(dead_code)] // Each test file uses its own part of this module.
+
+use avoska_desktop::client::{Client, Endpoint};
+use avoska_desktop::locate::{Located, Locator};
+use serde_json::{Value, json};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Syncthing {
+    pub dir: tempfile::TempDir,
+    pub listen: String,
+    child: Option<Child>,
+}
+
+/// `SYNCTHING_BIN`, or what `tools/get_syncthing.py` has unpacked.
+fn binary() -> PathBuf {
+    if let Some(path) = std::env::var_os("SYNCTHING_BIN") {
+        return path.into();
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let pinned = std::fs::read_to_string(root.join("tools/syncthing-version.json")).unwrap();
+    let version: Value = serde_json::from_str(&pinned).unwrap();
+    let name = format!("syncthing{}", std::env::consts::EXE_SUFFIX);
+    let path = root.join("target/syncthing").join(version["version"].as_str().unwrap()).join(name);
+    assert!(path.is_file(), "run tools/get_syncthing.py or set SYNCTHING_BIN");
+    path
+}
+
+fn free_port() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+fn replace_all(xml: &mut String, tag: &str, value: &str) {
+    let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
+    let mut from = 0;
+    while let Some(start) = xml[from..].find(&open).map(|at| from + at + open.len()) {
+        let end = start + xml[start..].find(&close).unwrap();
+        xml.replace_range(start..end, value);
+        from = start + value.len();
+    }
+    assert!(from > 0, "config.xml has no {tag}");
+}
+
+impl Syncthing {
+    pub fn start() -> Self {
+        let mut syncthing = Self::stopped();
+        syncthing.run();
+        syncthing
+    }
+
+    /// A configured instance that does not run yet.
+    pub fn stopped() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let generated = Command::new(binary())
+            .args(["generate", "--no-port-probing", "--home"])
+            .arg(&home)
+            .output()
+            .unwrap();
+        assert!(generated.status.success());
+        let config = home.join("config.xml");
+        let mut xml = std::fs::read_to_string(&config).unwrap();
+        let listen = format!("tcp://127.0.0.1:{}", free_port());
+        replace_all(&mut xml, "listenAddress", &listen);
+        for tag in [
+            "globalAnnounceEnabled",
+            "localAnnounceEnabled",
+            "relaysEnabled",
+            "natEnabled",
+            "crashReportingEnabled",
+            "startBrowser",
+        ] {
+            replace_all(&mut xml, tag, "false");
+        }
+        replace_all(&mut xml, "urAccepted", "-1");
+        replace_all(&mut xml, "autoUpgradeIntervalH", "0");
+        let gui = format!("<address>127.0.0.1:{}</address>", free_port());
+        assert!(xml.contains("<address>127.0.0.1:8384</address>"));
+        let xml = xml.replace("<address>127.0.0.1:8384</address>", &gui);
+        std::fs::write(config, xml).unwrap();
+        Self { dir, listen, child: None }
+    }
+
+    pub fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    pub fn run(&mut self) {
+        let mut command = Command::new(binary());
+        command
+            .args(["serve", "--no-browser", "--no-restart", "--no-upgrade", "--home"])
+            .arg(self.home())
+            // Only the inner process, without the monitor: there is one process to stop.
+            .env("STMONITORED", "yes")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        self.child = Some(command.spawn().unwrap());
+        wait_for("Syncthing to start", || self.client().system_status().is_ok());
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    pub fn endpoint(&self) -> Endpoint {
+        match Locator::new(Some(self.home())).locate() {
+            Located::Found(endpoint) => endpoint,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn client(&self) -> Client {
+        Client::new(&self.endpoint())
+    }
+
+    fn key(&self) -> String {
+        let xml = std::fs::read_to_string(self.home().join("config.xml")).unwrap();
+        let start = xml.find("<apikey>").unwrap() + "<apikey>".len();
+        xml[start..start + xml[start..].find('<').unwrap()].to_owned()
+    }
+
+    /// Requests of the tests themselves that the application does not have.
+    pub fn request(&self, method: &str, path: &str, body: Value) -> Value {
+        let request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("http://{}{path}", self.endpoint().addr))
+            .header("X-API-Key", self.key())
+            .body(body.to_string())
+            .unwrap();
+        // A scan of a folder with an error answers 500, which some tests ask for.
+        let config = ureq::Agent::config_builder().http_status_as_error(false).build();
+        let mut answer = ureq::Agent::new_with_config(config).run(request).unwrap();
+        let text = answer.body_mut().read_to_string().unwrap();
+        serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    pub fn folder_path(&self) -> PathBuf {
+        self.dir.path().join("files")
+    }
+
+    pub fn write(&self, name: &str, text: &str) {
+        let path = self.folder_path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    pub fn read(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.folder_path().join(name)).ok()
+    }
+
+    /// Adds the folder `f` with the files written so far.
+    pub fn add_folder(&self, devices: &[&str]) {
+        self.add_folder_of_type("sendreceive", devices);
+    }
+
+    pub fn add_folder_of_type(&self, kind: &str, devices: &[&str]) {
+        std::fs::create_dir_all(self.folder_path()).unwrap();
+        let devices: Vec<Value> = devices.iter().map(|id| json!({ "deviceID": id })).collect();
+        let folder = json!({
+            "id": "f", "label": "Files", "path": self.folder_path(), "type": kind,
+            "fsWatcherEnabled": false, "rescanIntervalS": 86400, "devices": devices,
+        });
+        self.request("POST", "/rest/config/folders", folder);
+        self.wait_idle();
+    }
+
+    pub fn scan(&self) {
+        self.request("POST", "/rest/db/scan?folder=f", Value::Null);
+        self.wait_idle();
+    }
+
+    pub fn wait_idle(&self) {
+        wait_for("an idle folder", || {
+            self.client().folder_status("f").is_ok_and(|status| status.state == "idle")
+        });
+    }
+
+    pub fn id(&self) -> String {
+        self.client().system_status().unwrap().my_id
+    }
+
+    /// Two connected instances that share the folder `f`.
+    pub fn pair() -> (Self, Self) {
+        let (one, two) = (Self::start(), Self::start());
+        let (id_one, id_two) = (one.id(), two.id());
+        for (here, id, address) in [(&one, &id_two, &two.listen), (&two, &id_one, &one.listen)] {
+            let device = json!({ "deviceID": id, "name": "other", "addresses": [address] });
+            here.request("POST", "/rest/config/devices", device);
+        }
+        one.add_folder(&[&id_two]);
+        two.add_folder(&[&id_one]);
+        wait_for("a connection", || {
+            let connections = one.client().connections().unwrap().connections;
+            connections.get(&id_two).is_some_and(|connection| connection.connected)
+        });
+        (one, two)
+    }
+}
+
+impl Drop for Syncthing {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(60), "timeout: waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}

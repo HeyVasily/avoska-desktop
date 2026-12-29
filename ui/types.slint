@@ -1,0 +1,35 @@
+export enum ConnState { connecting, connected, not-found, not-running, auth-failed, unsupported }
+
+export enum SyncState { unknown, idle, scanning, syncing, paused, error }
+
+export struct FolderRow {
+    id: string,
+    label: string,
+    path: string,
+    state: SyncState,
+    percent: int,
+    detail: string,
+    // The selection has changes that are not applied.
+    dirty: bool,
+}
+
+export struct DeviceRow {
+    id: string,
+    name: string,
+    connected: bool,
+    paused: bool,
+    percent: int,
+}
+
+export struct TreeRow {
+    name: string,
+    depth: int,
+    is-dir: bool,
+    expanded: bool,
+    loading: bool,
+    // 0 off, 1 on, 2 some of the content
+    check: int,
+    enabled: bool,
+    note: string,
+    size: string,
+}

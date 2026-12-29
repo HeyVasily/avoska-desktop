@@ -1,2 +1,7 @@
 # Private, non-published content lives in its own separate (private) repository.
 /private/
+
+# Build output and end-to-end test results.
+/target/
+/out/
+__pycache__/
