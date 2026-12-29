@@ -49,7 +49,8 @@ pub fn folder_path(client: &Client, path: &str) -> Result<PathBuf, crate::client
     }
 }
 
-/// Whether one of the directories is the other or lies in it.
+/// Whether one of the directories is the other or lies in it. A relative path in the configuration is
+/// not recognised: Syncthing does not tell its working directory.
 fn overlap(one: &Path, two: &Path) -> bool {
     one.starts_with(two) || two.starts_with(one)
 }
@@ -90,25 +91,24 @@ fn record(
     local.save(all)
 }
 
-/// Pauses the other devices. Those that were active are written down first, so that `resume`
-/// leaves the ones alone that the user had paused in Syncthing.
+/// Pauses the other devices. Each one that is active is written down right before its request, so
+/// that `resume` leaves the ones alone that the user had paused in Syncthing, also when this
+/// application ends in between.
 pub fn pause(shared: &Shared, session: &Session) -> Result<(), Problem> {
     let mut local = shared.local();
     let own_id = &session.own_id;
-    let mut devices = session.config()?.devices;
-    devices.retain(|device| !device.paused && device.device_id != *own_id);
-    let active = || devices.iter().map(|device| device.device_id.clone());
-    let mut done = record(shared, &mut local, own_id, |ours| ours.extend(active()));
-    for id in active() {
-        if done.is_ok() {
-            done = set_paused(session, &id, true);
-        }
+    let devices = session.config()?.devices.into_iter();
+    for device in devices.filter(|it| !it.paused && it.device_id != *own_id) {
+        let id = device.device_id;
+        let done = record(shared, &mut local, own_id, |ours| ours.extend([id.clone()]))
+            .and_then(|()| set_paused(session, &id, true));
         if done.is_err() {
             // It was not paused here. If the file cannot follow, the next load tries it again.
             let _ = record(shared, &mut local, own_id, |ours| ours.retain(|it| *it != id));
+            return done;
         }
     }
-    done
+    Ok(())
 }
 
 /// Resumes the devices that `pause` has paused.

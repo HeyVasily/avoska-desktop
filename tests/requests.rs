@@ -116,9 +116,15 @@ fn ours(shared: &Shared, own_id: &str) -> Vec<String> {
 #[test]
 fn a_device_that_could_not_be_paused_is_not_ours() {
     let (shared, dir) = shared(json!({}));
+    let path = dir.path().join("state.json");
     let fake = fake(
         devices(false),
-        Box::new(|request, config| {
+        Box::new(move |request, config| {
+            if request == "PATCH /rest/config/devices/A" {
+                // When the application ends now, only this one can have been paused by it.
+                let file = std::fs::read_to_string(&path).unwrap();
+                assert!(file.contains("\"A\"") && !file.contains("\"B\""), "{file}");
+            }
             if request != "PATCH /rest/config/devices/B" {
                 return true;
             }

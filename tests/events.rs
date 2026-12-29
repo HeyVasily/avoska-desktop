@@ -9,7 +9,7 @@ use avoska_desktop::problem::{Msg, Problem};
 use avoska_desktop::selection::Rules;
 use avoska_desktop::state::{CellState, ConnState, FolderState, PauseAction, Shared};
 use avoska_desktop::worker::{self, Command, FileCommand, FolderRef, Reply};
-use common::{Syncthing, wait_for};
+use common::{Syncthing, wait_for, wait_until};
 use serde_json::json;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -364,8 +364,12 @@ fn an_answer_of_the_other_device_arrives_as_an_event() {
     two.write("theirs.txt", "text");
     two.add_folder(&[&one.id()]);
     wait_for("the answer", || cell() == (CellState::Shared, false));
+    // Its index comes a moment later, and only that shows after the end who has shared the folder.
+    wait_for("its index", || {
+        running.shared.state().devices[&id].completion.get("f").is_some_and(|it| it.sequence > 0)
+    });
     two.stop();
-    wait_for("the end of the connection", || cell() == (CellState::Shared, true));
+    wait_until("the end of the connection", cell, |it| *it == (CellState::Shared, true));
 }
 
 #[test]

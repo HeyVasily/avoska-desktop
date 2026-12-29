@@ -103,7 +103,7 @@ pub struct Device {
     /// As Syncthing writes it; nothing when the device was never connected.
     pub last_seen: String,
     /// The answer for each folder that is shared with the device.
-    completion: BTreeMap<String, Completion>,
+    pub completion: BTreeMap<String, Completion>,
 }
 
 impl Device {
