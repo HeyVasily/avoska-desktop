@@ -204,6 +204,21 @@ def remove_a_device(test, version):
     app, mcp = pair.app, pair.mcp
     mcp.click("Devices")
     mcp.open_dialog(app, "Laptop", "Device")
+    # A device that was set up in Syncthing gets a name and an owner here.
+    mcp.open_dialog(app, "Name and owner", "EditDevice")
+    mcp.set_value(OWNER_FIELD, OWNER)
+    answer(pair, "Save", "edit")
+    mcp.close_dialog(app)
+    mcp.expect("Laptop", description=f"{OWNER}, Online, 1 folder")
+    assert not pair.configuration_changes(before), "the owner has changed something in Syncthing"
+    mcp.open_dialog(app, "Laptop", "Device")
+    mcp.open_dialog(app, "Name and owner", "EditDevice")
+    mcp.set_value("Name on this computer", "Renamed")
+    answer(pair, "Save", "edit")
+    assert pair.configuration_changes(before) == [f"/devices/{other}/name"]
+    assert_owner_is_private(pair)
+    pair.one.request("PATCH", f"/rest/config/devices/{other}", {"name": "Laptop"})
+    mcp.find("Laptop")
     mcp.open_dialog(app, "Remove device", "RemoveDevice")
     mcp.open_dialog(app, "Cancel", "Device")
     assert not pair.configuration_changes(before), "a question has changed something"

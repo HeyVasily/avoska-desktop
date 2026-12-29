@@ -24,7 +24,12 @@ component Field inherits VerticalLayout {
         accessible-label: root.label;
         placeholder-text: root.placeholder;
         accepted => { root.accepted(); }
-        edited => { root.edited(); }
+        edited(text) => {
+            if Data.limited(text) != text {
+                self.text = Data.limited(text);
+            }
+            root.edited();
+        }
     }
 }
 
@@ -153,9 +158,14 @@ export component ConnectButtons inherits HorizontalLayout {
 }
 
 // How the device is called here. The ID comes first, because it has to be compared.
-component Names inherits VerticalLayout {
+export component Names inherits VerticalLayout {
     spacing: 10px;
-    Field {
+    init => {
+        if Data.dialog == DialogKind.edit-device {
+            name.take-focus();
+        }
+    }
+    name := Field {
         label: @tr("Name on this computer");
         placeholder: @tr("The name that the device has itself");
         text <=> Data.peer-name;
@@ -264,7 +274,7 @@ export component PeerButtons inherits HorizontalLayout {
         clicked => { Data.decline-peer(); }
     }
     if !root.asks: Btn {
-        text: Data.dialog == DialogKind.remove-device ? @tr("Cancel") : @tr("Back");
+        text: Data.dialog == DialogKind.remove-device || Data.dialog == DialogKind.edit-device ? @tr("Cancel") : @tr("Back");
         clicked => { Data.go-back(); }
         init => {
             if Data.dialog == DialogKind.remove-device {
@@ -273,7 +283,8 @@ export component PeerButtons inherits HorizontalLayout {
         }
     }
     if Data.dialog != DialogKind.remove-device: Btn {
-        text: Data.dialog == DialogKind.verify ? @tr("The IDs match") : @tr("Accept");
+        text: Data.dialog == DialogKind.verify ? @tr("The IDs match")
+            : Data.dialog == DialogKind.edit-device ? @tr("Save") : @tr("Accept");
         primary: true;
         enabled: root.ready;
         clicked => { Data.connect-peer(); }

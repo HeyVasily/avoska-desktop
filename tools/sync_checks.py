@@ -271,6 +271,8 @@ def look_at_everything(pair):
         mcp.open_dialog(app, device["name"], "OwnDevice" if own else "Device")
         if not own:
             mcp.open_dialog(app, "Remove device", "RemoveDevice")
+            mcp.open_dialog(app, "Cancel", "Device")
+            mcp.open_dialog(app, "Name and owner", "EditDevice")
         mcp.close_dialog(app)
     mcp.click("Folders")
     for label, kind in (("Add folder", "AddFolder"), ("Settings", "Settings"), ("Inbox", "Inbox")):

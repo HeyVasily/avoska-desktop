@@ -465,7 +465,9 @@ def small_window(test):
             ("Inbox", "Inbox", asked, "Done"),
             (asked, "Request", "Device ID", "Name on this computer", owner, "Decline permanently", "Decline", "Accept"),
             ("Close", "None"),
-            ("Laptop", "Device", "Copy device ID", "Remove device", "Done"),
+            ("Laptop", "Device", "Copy device ID", "Remove device", "Name and owner", "Done"),
+            ("Name and owner", "EditDevice", "Name on this computer", owner, "Cancel", "Save"),
+            ("Cancel", "Device"),
             ("Remove device", "RemoveDevice", "Cancel", "Remove")):
         mcp.open_dialog(app, label, kind)
         if kind == "Request":
@@ -515,6 +517,25 @@ REST = [(name, function, lambda kind: True) for name, function in REST_CHECKS]
 
 
 # Checks of the plain build with real input
+
+
+@check("checks", on_x11)
+def minimized_window_asks_nothing(test):
+    """Nobody sees the devices nearby in a minimized window, so Syncthing is not asked for them."""
+    one, _two = test.small_folders()
+    app, mcp = test.mcp_app(one)
+    window = wait_for("the window", lambda: test.desktop.window(app))
+    mcp.open_dialog(app, "Connect device", "ConnectNear")
+    mark = app.mark()
+    app.wait("asks-nearby", mark, seconds=15)
+    run(["xdotool", "windowminimize", "--sync", window], test.desktop.env)
+    wait_for("a minimized window", test.desktop.is_minimized)
+    asked = len(app.events("asks-nearby"))
+    time.sleep(12)  # more than two intervals
+    assert len(app.events("asks-nearby")) == asked, "a minimized window asks"
+    mark = app.mark()
+    app.second()
+    app.wait("asks-nearby", mark, seconds=15)
 
 
 @check("checks")

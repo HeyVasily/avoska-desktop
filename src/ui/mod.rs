@@ -8,8 +8,9 @@ mod placement;
 mod rows;
 
 use crate::display;
+use crate::edit::Origin;
 use crate::events::{Ctl, Notice};
-use crate::gen_ui::{AppWindow, Data, Strings, Tray};
+use crate::gen_ui::{AppWindow, Data, DialogKind, Strings, Tray};
 use crate::problem::Problem;
 use crate::shell;
 use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState, short_id};
@@ -56,6 +57,12 @@ pub struct Ui {
     /// The last answer about the local network.
     nearby: RefCell<BTreeMap<String, Discovered>>,
     asks_nearby: Cell<bool>,
+    /// Counts how often that page was opened.
+    visit: Cell<u64>,
+    /// Where the device of the open dialog comes from.
+    origin: Cell<Origin>,
+    /// The name and the owner with which the fields were filled.
+    names: RefCell<(String, String)>,
     /// The connection that the window has last seen.
     seen_connect: Cell<u64>,
 }
@@ -124,6 +131,9 @@ impl Ui {
             nearby_timer: slint::Timer::default(),
             nearby: RefCell::default(),
             asks_nearby: Cell::default(),
+            visit: Cell::default(),
+            origin: Cell::default(),
+            names: RefCell::default(),
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
@@ -247,6 +257,7 @@ impl Ui {
             statelog::log("window", || json!({ "state": "hidden" }));
             CloseRequestResponse::HideWindow
         } else {
+            self.close_dialog();
             // Without a tray icon a hidden window would be out of reach.
             self.window.window().set_minimized(true);
             statelog::log("window", || json!({ "state": "minimized" }));
@@ -369,7 +380,9 @@ impl Ui {
             data.set_pause_action(tray.action);
             self.rows.update(&state, |id| self.files.is_dirty(id));
             data.set_banner(rows::banner(&state));
-            self.rows.update_nearby(&state.nearby(&self.nearby.borrow()));
+            if self.is_open(DialogKind::ConnectNear) {
+                self.rows.update_nearby(&state.nearby(&self.nearby.borrow()));
+            }
             (connected, state.connects, tray.kind == TrayKind::Syncing)
         };
         self.follow_traffic(syncing);
@@ -437,7 +450,7 @@ impl Ui {
                 self.changed(None);
                 self.folder_added(done);
             }
-            Reply::Nearby(found) => self.nearby_found(found),
+            Reply::Nearby { visit, found } => self.nearby_found(visit, found),
             Reply::IdChecked { text, id } => self.id_checked(&text, id),
             Reply::DeviceChanged { id, change, done } => self.device_changed(&id, &change, done),
             Reply::Traffic(traffic) => {

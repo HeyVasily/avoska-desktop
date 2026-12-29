@@ -60,6 +60,8 @@ export global Data {
     callback go-back();
     callback open-nearby(string);
     callback open-request(string);
+    // The part of a name that can be stored
+    pure callback limited(string) -> string;
     callback check-id();
     callback connect-peer();
     callback decline-peer();

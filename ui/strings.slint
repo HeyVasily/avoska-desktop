@@ -242,6 +242,8 @@ export global Strings {
             : what == Msg.not-a-device-id ? @tr("This is not a device ID. It has 8 groups of 7 Latin letters and digits.")
             : what == Msg.own-device-id ? @tr("This is the ID of this computer. Enter the one of the other device.")
             : what == Msg.device-known ? @tr("This device is in the list already.")
+            : what == Msg.versioning-would-change ? @tr("Syncthing would also change the file versioning of the folder {}, so nothing was done. Decline the request for now instead.", detail)
+            : what == Msg.done-not-loaded ? @tr("The change was made, but Syncthing did not answer after it.")
             : what == Msg.request-gone ? @tr("This request is not open any more.")
             : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")
             : what == Msg.user-patterns ? @tr("This folder has its own ignore patterns; they take precedence over the checkboxes.")

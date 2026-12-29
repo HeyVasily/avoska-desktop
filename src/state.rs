@@ -94,8 +94,10 @@ impl Folder {
     }
 }
 
-/// Seconds. A device that does not know this one ends the connection after one, and the way there
-/// takes a moment too. A real connection that was as short only looks like that until the next one.
+/// Seconds, a heuristic: Syncthing does not say whether the last connection was accepted. A device
+/// that does not know this one ends it after one second, and the way there takes a moment too. A
+/// refusal over a very slow way looks like a connection, and a real connection that was as short
+/// like a refusal, until the next one.
 const REFUSED_AFTER: f64 = 3.0;
 
 #[derive(Debug, Clone, Default)]
@@ -287,6 +289,7 @@ impl AppState {
                 .retain(|folder, _| self.folders.get(folder).is_some_and(|it| it.is_active(&id)));
             self.devices.insert(id, entry);
         }
+        self.accepted.retain(|id| self.devices.contains_key(id));
     }
 
     /// The running folders whose status is not known, or all of them.
@@ -338,9 +341,7 @@ impl AppState {
             // The start of the Unix time, in any time zone, stands for never.
             let never = seen.starts_with("1970-01-01") || seen.starts_with("1969-12-31");
             let duration = statistics.and_then(|it| it.last_duration);
-            let refused = duration.is_some_and(|it| it < REFUSED_AFTER);
-            // It is only told its name by a device that has accepted it.
-            let never = never || refused || device.name == short_id(id);
+            let never = never || duration.is_some_and(|it| it < REFUSED_AFTER);
             device.last_seen = if never { String::new() } else { seen.to_owned() };
         }
     }
@@ -911,6 +912,20 @@ mod tests {
         assert!(state.devices["OTHER12-X"].completion.is_empty(), "it is not shared any more");
     }
 
+    #[test]
+    fn a_device_that_goes_away_leaves_no_advice_behind() {
+        let mut state = AppState::default();
+        let config = |ids: &[&str]| {
+            let devices: Vec<_> = ids.iter().map(|id| json!({ "deviceID": id })).collect();
+            serde_json::from_value(json!({ "devices": devices })).unwrap()
+        };
+        state.set_config(config(&["A", "B"]));
+        state.accepted = ["A", "B"].map(Into::into).into();
+        state.set_config(config(&["B"]));
+        state.set_config(config(&["A", "B"]));
+        assert_eq!(state.accepted, ["B"].map(Into::into).into());
+    }
+
     /// What Syncthing reports while the other device has not accepted this one.
     #[test]
     fn a_refused_connection_is_none() {
@@ -931,8 +946,8 @@ mod tests {
             ("Name", 0, 1.5, (false, "")),
             ("Name", 6, 1.5, (true, "")),
             ("Name", 0, 60.0, (false, now)),
-            // Its own name has never come.
-            ("OTHER12", 0, 60.0, (false, "")),
+            // It has no name, which says nothing about its connections.
+            ("OTHER12", 0, 3600.0, (false, now)),
         ] {
             state.devices.get_mut("OTHER12-X").unwrap().name = name.into();
             let connection = json!({"OTHER12-X": {"connected": true, "inBytesTotal": bytes}});

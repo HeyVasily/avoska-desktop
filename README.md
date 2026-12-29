@@ -21,7 +21,7 @@ running already.
   name.
 - Declines a request for now, so that the device can ask again, or permanently: then it stays in the
   list of the declined ones, from which it can still be accepted. Removes devices; the files stay on
-  both sides.
+  both sides. The name and the owner of a device can be changed in its dialog.
 - Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can start
   at login. Resuming starts only what was paused here: a device that you have paused in Syncthing
   stays paused.

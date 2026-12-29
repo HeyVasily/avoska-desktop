@@ -224,6 +224,10 @@ msgid "The IDs match"
 msgstr "Коды совпадают"
 
 #: ui/connect.slint
+msgid "Save"
+msgstr "Сохранить"
+
+#: ui/connect.slint
 msgid "Accept"
 msgstr "Принять"
 
@@ -342,6 +346,10 @@ msgstr "Запрос на подключение"
 #: ui/dialogs.slint
 msgid "Remove the device?"
 msgstr "Удалить устройство?"
+
+#: ui/dialogs.slint
+msgid "Name and owner"
+msgstr "Название и владелец"
 
 #: ui/dialogs.slint
 msgid "Refresh"
@@ -877,6 +885,14 @@ msgstr "Это код этого компьютера. Введите код д�
 #: ui/strings.slint
 msgid "This device is in the list already."
 msgstr "Это устройство уже в списке."
+
+#: ui/strings.slint
+msgid "Syncthing would also change the file versioning of the folder {}, so nothing was done. Decline the request for now instead."
+msgstr "Syncthing заодно изменил бы хранение версий файлов в папке «{}», поэтому ничего не сделано. Отклоните запрос без «насовсем»."
+
+#: ui/strings.slint
+msgid "The change was made, but Syncthing did not answer after it."
+msgstr "Изменение сделано, но после него Syncthing не ответил."
 
 #: ui/strings.slint
 msgid "This request is not open any more."

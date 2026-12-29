@@ -60,7 +60,9 @@ pub enum Command {
         path: String,
     },
     /// Which devices are in the local network.
-    FindNearby,
+    FindNearby {
+        visit: u64,
+    },
     /// Whether the text is the ID of a device.
     CheckId {
         text: String,
@@ -93,17 +95,20 @@ pub enum Reply {
         selection: Selection,
         error: Option<Problem>,
     },
-    /// Nothing when Syncthing did not answer.
-    Nearby(Option<BTreeMap<String, Discovered>>),
+    /// Nothing was found when Syncthing did not answer.
+    Nearby {
+        visit: u64,
+        found: Option<BTreeMap<String, Discovered>>,
+    },
     IdChecked {
         text: String,
         id: Result<String, Problem>,
     },
-    /// The state is up to date.
+    /// The state is up to date. A problem in `Ok` came after the change, which is made.
     DeviceChanged {
         id: String,
         change: DeviceChange,
-        done: Result<(), Problem>,
+        done: Result<Option<Problem>, Problem>,
     },
     /// The outcome of Pause or Resume. The state is up to date.
     Paused(Result<(), Problem>),
@@ -190,9 +195,9 @@ pub fn run(
                 let change = |session: &Session| edit::add_folder(session, &label, &path);
                 reply(Reply::FolderAdded(edited(&shared, change)));
             }
-            Command::FindNearby => {
-                let answer = shared.client().and_then(|it| it.discovery().ok());
-                reply(Reply::Nearby(answer));
+            Command::FindNearby { visit } => {
+                let found = shared.client().and_then(|it| it.discovery().ok());
+                reply(Reply::Nearby { visit, found });
             }
             Command::CheckId { text } => {
                 let id = check_id(&shared, &text);
@@ -224,12 +229,13 @@ fn change_device(
     shared: &Shared,
     device: &DeviceRef,
     change: &DeviceChange,
-) -> Result<(), Problem> {
+) -> Result<Option<Problem>, Problem> {
     let session = session(shared)?;
     let done = edit::change_device(shared, &session, device, change);
     let loaded =
         edit::load_config(shared, &session).and_then(|_| edit::load_requests(shared, &session));
-    done.and(loaded.map_err(Problem::from))
+    let not_loaded = loaded.err().map(|error| Problem { what: Msg::DoneNotLoaded, ..error.into() });
+    done.map(|problem| problem.or(not_loaded))
 }
 
 fn system<T>(done: Result<T, String>) -> Result<T, Problem> {

@@ -6,7 +6,7 @@ import { Strings } from "strings.slint";
 import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, IdBox, Label, Line, Link, Note, Paragraph, RowBtn, SubTitle, Toggle } from "controls.slint";
 import { CellMark, StateLabel } from "matrix.slint";
 import { TreeView } from "tree.slint";
-import { ConnectBody, ConnectButtons, InboxBody, MyId, PeerButtons, RemoveBody, RequestBody, VerifyBody } from "connect.slint";
+import { ConnectBody, ConnectButtons, InboxBody, MyId, Names, PeerButtons, RemoveBody, RequestBody, VerifyBody } from "connect.slint";
 
 // Where the folder of a dialog is shared, or what the device of a dialog shares. Only for reading.
 component ShareRow inherits Rectangle {
@@ -397,7 +397,7 @@ export component DialogCard inherits Rectangle {
         || root.kind == DialogKind.connect-mine;
     // The dialogs whose steps have more than one button
     private property <bool> about-peer: root.kind == DialogKind.verify || root.kind == DialogKind.request
-        || root.kind == DialogKind.remove-device;
+        || root.kind == DialogKind.remove-device || root.kind == DialogKind.edit-device;
     private property <string> title: root.kind == DialogKind.folder || root.kind == DialogKind.files ? Data.folders[Data.subject].label
         : root.kind == DialogKind.device ? Data.devices[Data.subject].name
         : root.kind == DialogKind.add-folder ? @tr("Add a folder")
@@ -406,7 +406,8 @@ export component DialogCard inherits Rectangle {
         : root.kind == DialogKind.verify ? @tr("Check the device")
         : root.kind == DialogKind.inbox ? @tr("Inbox")
         : root.kind == DialogKind.request ? @tr("Connection request")
-        : root.kind == DialogKind.remove-device ? @tr("Remove the device?") : @tr("Settings");
+        : root.kind == DialogKind.remove-device ? @tr("Remove the device?")
+        : root.kind == DialogKind.edit-device ? @tr("Name and owner") : @tr("Settings");
 
     width: min(root.space-x, root.wide ? 590px : 500px);
     height: root.kind == DialogKind.files ? min(root.space-y, 740px) : min(root.space-y, card.preferred-height);
@@ -510,6 +511,7 @@ export component DialogCard inherits Rectangle {
             if root.kind == DialogKind.inbox: InboxBody { }
             if root.kind == DialogKind.request: RequestBody { }
             if root.kind == DialogKind.remove-device: RemoveBody { }
+            if root.kind == DialogKind.edit-device: Names { }
             if root.kind == DialogKind.settings: SettingsBody { }
             if Data.message != "": MessageBar { }
         }
@@ -526,6 +528,11 @@ export component DialogCard inherits Rectangle {
                 danger: true;
                 enabled: Data.connection == ConnState.connected;
                 clicked => { Data.open-dialog(DialogKind.remove-device, Data.subject); }
+            }
+            if root.kind == DialogKind.device: Btn {
+                text: @tr("Name and owner");
+                enabled: Data.connection == ConnState.connected;
+                clicked => { Data.open-dialog(DialogKind.edit-device, Data.subject); }
             }
             // Those about a device begin at the left themselves.
             if !root.about-peer: Rectangle { horizontal-stretch: 1; }

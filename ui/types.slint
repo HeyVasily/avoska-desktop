@@ -67,6 +67,8 @@ export enum DialogKind {
     // A device that wants to connect, or was declined before
     request,
     remove-device,
+    // The name and the owner of a device in the list
+    edit-device,
 }
 
 export enum TreeNote { none, failed, unusable-name, not-elsewhere }
@@ -108,6 +110,8 @@ export enum Msg {
     own-device-id,
     device-known,
     request-gone,
+    versioning-would-change,
+    done-not-loaded,
     local-file,
     system,
     // About the file tree
