@@ -10,8 +10,7 @@ This is a prototype. It has no installer, and Syncthing has to be installed and 
 - Shows the folders, the devices and their sync state, in a window and in the tray.
 - Shows the files of a folder as a tree with checkboxes. An unchecked item stops syncing on this
   computer: it stays on the disk and on the other devices. If it is changed or deleted on either
-  side meanwhile, checking it again can leave a conflict copy or bring back a deleted file; no
-  content is lost.
+  side meanwhile, checking it again can leave a conflict copy or bring back a deleted file.
 - Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can
   start at login.
 
