@@ -3,22 +3,34 @@
 Alternative desktop client for [Syncthing](https://syncthing.net/), written in Rust with
 [Slint](https://slint.dev/).
 
-This is a prototype. It has no installer, and Syncthing has to be installed and running already.
+This is a prototype. It has no installer, and Syncthing 1.20 or newer has to be installed and
+running already.
 
 ## What it does
 
-- Shows the folders, the devices and their sync state, in a window and in the tray.
+- Shows in one table which folder is shared with which device and how far it is synced: the folders
+  are the rows, the other devices the columns. A second tab has the devices. The tray shows the
+  state of everything.
 - Shows the files of a folder as a tree with checkboxes. An unchecked item stops syncing on this
   computer: it stays on the disk and on the other devices. If it is changed or deleted on either
   side meanwhile, checking it again can leave a conflict copy or bring back a deleted file.
 - Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can
-  start at login.
+  start at login. Resuming starts only what was paused here: a device that you have paused in
+  Syncthing stays paused.
+
+Devices are added, and folders shared with them, in Syncthing's own interface.
+
+The window is in English or Russian and light or dark, as the system is. The arrow keys go through
+the table and its header, Enter opens the folder or the device, and Escape closes it again.
 
 The checkboxes are kept in one marked block at the end of the folder's `.stignore`. Your own lines
 are never changed, and they win over the checkboxes. If you add lines after the block, the
 application says so, and Apply moves the block back to the end. The application changes nothing in
 your folders itself: it talks to Syncthing over its local REST API. It only looks whether the
 folder has an ignore file that Syncthing did not report.
+
+Which devices were paused here is kept in `state.json` in the configuration directory of the user,
+such as `~/.config/avoska-desktop`. Everything else is in Syncthing.
 
 Closing the window leaves the application in the tray. On a desktop without a tray, such as GNOME
 without an extension, the window is minimized instead. Starting the application again always shows
@@ -39,6 +51,7 @@ avoska-desktop [options]
 Without `--syncthing-home` the usual directories of Syncthing are searched. A Syncthing on another
 computer, or with HTTPS for its web interface, is not supported.
 
+`AVOSKA_LANGUAGE` chooses the language instead of the system, `en` or `ru`.
 `AVOSKA_STATE_LOG=1` prints every change of state as a line of JSON, without names, paths or keys.
 
 ## Build
@@ -94,6 +107,6 @@ request, and `measure-4k` only its part on a 3840x2160 screen on Linux. The
 
 Slint is used under its
 [Royalty-free license 2.0](https://github.com/slint-ui/slint/blob/v1.19.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md);
-About in the application shows the attribution that it asks for. Some test tools are adapted from
+Settings in the application show the attribution that it asks for. Some test tools are adapted from
 [rust-desktop-comparison](https://github.com/HeyVasily/rust-desktop-comparison) under the
 [MIT license](LICENSES/MIT-rust-desktop-comparison.txt).

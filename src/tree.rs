@@ -1,7 +1,7 @@
 //! The file tree of one folder: directories are loaded one level at a time when they are opened
 //! and freed when they are closed. Only the rows on screen are ever turned into UI data.
 
-use crate::gen_ui::TreeRow;
+use crate::gen_ui::{Size, TreeNote, TreeRow};
 use crate::selection::{Rules, is_expressible};
 use crate::types::BrowseEntry;
 use slint::{Model, ModelNotify, ModelTracker};
@@ -193,11 +193,12 @@ impl Inner {
         let path = self.path(id);
         let expressible = is_expressible(&path, self.escape);
         let note = match node.content {
-            Content::Failed => "could not be loaded, open again to retry",
-            _ if !expressible => "this name cannot be used in an ignore rule",
-            _ if node.only_rule => "not on other devices",
-            _ => "",
+            Content::Failed => TreeNote::Failed,
+            _ if !expressible => TreeNote::UnusableName,
+            _ if node.only_rule => TreeNote::NotElsewhere,
+            _ => TreeNote::None,
         };
+        let has_size = matches!(node.content, Content::File) && !node.only_rule;
         Some(TreeRow {
             name: (&*node.name).into(),
             depth: node.depth.into(),
@@ -209,12 +210,9 @@ impl Inner {
                 (false, included) => included.into(),
             },
             enabled: expressible && !self.read_only,
-            note: note.into(),
-            size: if matches!(node.content, Content::File) && !node.only_rule {
-                format_size(node.size).into()
-            } else {
-                Default::default()
-            },
+            note,
+            has_size,
+            size: if has_size { size(node.size) } else { Size::default() },
         })
     }
 }
@@ -356,6 +354,15 @@ impl Tree {
         Some(moved.unwrap_or(0))
     }
 
+    /// The same rows with other checkboxes. A reset would make new rows out of all that are in
+    /// view, and a screen reader would lose its place.
+    fn checks_changed(&self) {
+        let rows = self.inner.borrow().rows.len();
+        for row in 0..rows {
+            self.notify.row_changed(row);
+        }
+    }
+
     /// Changes the selection of the row. A partly selected directory becomes selected.
     pub fn toggle_check(&self, row: usize) -> bool {
         let Some(current) = self.row_data(row).filter(|row| row.enabled) else { return false };
@@ -363,7 +370,7 @@ impl Tree {
         let path = inner.path(inner.rows[row]);
         inner.rules.set(&path, current.check != 1);
         drop(inner);
-        self.notify.reset();
+        self.checks_changed();
         true
     }
 
@@ -373,7 +380,7 @@ impl Tree {
         inner.escape = escape;
         inner.read_only = read_only;
         drop(inner);
-        self.notify.reset();
+        self.checks_changed();
     }
 
     pub fn rules(&self) -> Rules {
@@ -418,18 +425,23 @@ impl Model for Tree {
     }
 }
 
-pub fn format_size(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let mut size = bytes as f64 / 1024.0;
+/// Three digits and the unit; a KB has 1000 bytes.
+pub fn size(bytes: u64) -> Size {
+    let mut value = bytes as f64;
     let mut unit = 0;
-    while size >= 1024.0 && unit < UNITS.len() - 1 {
-        size /= 1024.0;
+    // 999.5 would be shown as 1000.
+    while value >= 999.5 && unit < 4 {
+        value /= 1000.0;
         unit += 1;
     }
-    format!("{size:.1} {}", UNITS[unit])
+    let scale = if unit == 0 || value >= 99.95 {
+        1.0
+    } else if value >= 9.995 {
+        10.0
+    } else {
+        100.0
+    };
+    Size { value: ((value * scale).round() / scale) as f32, unit }
 }
 
 #[cfg(test)]
@@ -491,7 +503,7 @@ mod tests {
         let tree = tree(Rules::default());
         let load = tree.toggle_expand(0).unwrap();
         tree.loaded(load.request, Err(()), 0);
-        assert!(!tree.row_data(0).unwrap().note.is_empty());
+        assert_ne!(tree.row_data(0).unwrap().note, TreeNote::None);
         assert!(tree.toggle_expand(0).is_some());
     }
 
@@ -531,7 +543,7 @@ mod tests {
         let load = tree.start(Rules::default(), '\\', false);
         tree.loaded(load.request, Ok(vec![entry("trailing ", false), entry("ok", false)]), 0);
         assert!(!tree.toggle_check(0));
-        assert!(!tree.row_data(0).unwrap().note.is_empty());
+        assert_ne!(tree.row_data(0).unwrap().note, TreeNote::None);
         tree.set_rules(Rules::default(), '\\', true);
         assert!(!tree.toggle_check(1));
         assert!(tree.rules().is_empty());
@@ -539,8 +551,15 @@ mod tests {
 
     #[test]
     fn sizes() {
-        assert_eq!(format_size(1023), "1023 B");
-        assert_eq!(format_size(1536), "1.5 KiB");
-        assert_eq!(format_size(5 << 40), "5.0 TiB");
+        let shown = |bytes| {
+            let size = size(bytes);
+            (size.value, size.unit)
+        };
+        assert_eq!(shown(0), (0.0, 0));
+        assert_eq!(shown(999), (999.0, 0));
+        assert_eq!(shown(1536), (1.54, 1));
+        assert_eq!(shown(48_260_000_000), (48.3, 3));
+        assert_eq!(shown(999_600), (1.0, 2));
+        assert_eq!(shown(1 << 60), (1_152_922.0, 4));
     }
 }

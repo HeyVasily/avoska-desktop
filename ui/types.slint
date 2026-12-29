@@ -1,24 +1,173 @@
 export enum ConnState { connecting, connected, not-found, not-running, auth-failed, unsupported }
 
-export enum SyncState { unknown, idle, scanning, syncing, paused, error }
+// What a folder row says. The order of importance is in `state.rs`.
+export enum RowState {
+    starting,
+    error,
+    paused,
+    syncing,
+    scanning,
+    // Something is missing here, and a device that shares the folder is offline.
+    waiting-device,
+    behind,
+    // A folder that only sends does not take the changes of the others.
+    differs,
+    waiting-answer,
+    only-here,
+    up-to-date,
+}
+
+// Whether a folder is shared with a device.
+export enum CellState {
+    off,
+    // That device offers the folder, but it is not shared with it here.
+    offered,
+    shared,
+    paused-there,
+    waiting,
+    waiting-offline,
+}
+
+export enum FolderMode { send-receive, send-only, receive-only, encrypted }
+
+export enum BannerKind {
+    up-to-date,
+    sending,
+    receiving,
+    checking,
+    offline,
+    behind,
+    paused,
+    error,
+    waiting-answer,
+    not-shared,
+    no-devices,
+    folders-paused,
+}
+
+export enum PauseAction { none, pause, resume }
+
+export enum TrayKind { offline, idle, waiting, syncing, paused, error }
+
+export enum DialogKind { none, folder, device, files, add-folder, own-device, settings }
+
+export enum TreeNote { none, failed, unusable-name, not-elsewhere }
+
+// What there is to say about something that did not work, or not yet; the text is in
+// `strings.slint`. The detail of some is not translated.
+export enum Msg {
+    none,
+    not-connected,
+    unreachable,
+    not-syncthing,
+    auth,
+    http,
+    decode,
+    config-not-found,
+    config-unreadable,
+    gui-off,
+    https,
+    not-local,
+    no-api-key,
+    too-old,
+    folder-paused,
+    folder-gone,
+    device-gone,
+    encrypted-folder,
+    ignore-error,
+    block-edited,
+    marker-missing,
+    ignore-unreadable,
+    selection-changed,
+    not-confirmed,
+    refused,
+    refused-check-file,
+    path-not-text,
+    local-file,
+    system,
+    // About the file tree
+    block-wins,
+    user-patterns,
+    loading,
+    load-failed,
+    folder-empty,
+    folder-paused-saved,
+}
+
+// Three digits and the unit: 0 bytes, 1 KB, 2 MB, 3 GB, 4 TB.
+export struct Size {
+    value: float,
+    unit: int,
+}
+
+export struct When {
+    year: string,
+    month: string,
+    day: string,
+    time: string,
+}
+
+export struct CellData {
+    state: CellState,
+    // Below 100 while something is missing there.
+    percent: int,
+    left: Size,
+    // No connection, so this is what was known last.
+    dim: bool,
+    encrypted: bool,
+    introduced-by: string,
+}
 
 export struct FolderRow {
     id: string,
     label: string,
     path: string,
-    state: SyncState,
+    color: int,
+    mode: FolderMode,
+    state: RowState,
     percent: int,
-    detail: string,
+    // The device of `waiting-device`.
+    device: string,
+    error: string,
+    // Items that could not be synced, when Syncthing gives no other reason.
+    failed-items: int,
+    size: Size,
+    files: int,
+    paused: bool,
     // The selection has changes that are not applied.
     dirty: bool,
+    // In the order of the devices.
+    cells: [CellData],
 }
 
 export struct DeviceRow {
     id: string,
+    // The first group of the ID, to tell devices with one name apart.
+    short-id: string,
     name: string,
     connected: bool,
     paused: bool,
     percent: int,
+    left: Size,
+    folders: int,
+    waiting: bool,
+    seen: bool,
+    last-seen: When,
+    introduced-by: string,
+}
+
+export struct Banner {
+    kind: BannerKind,
+    folder: string,
+    // The row of the folder, for `error`.
+    row: int,
+    device: string,
+    error: string,
+    failed-items: int,
+    percent: int,
+    left: Size,
+    // How many other devices are connected.
+    online: int,
 }
 
 export struct TreeRow {
@@ -30,6 +179,7 @@ export struct TreeRow {
     // 0 off, 1 on, 2 some of the content
     check: int,
     enabled: bool,
-    note: string,
-    size: string,
+    note: TreeNote,
+    has-size: bool,
+    size: Size,
 }

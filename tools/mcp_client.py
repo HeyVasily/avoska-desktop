@@ -7,7 +7,7 @@ from syncthing_fixture import free_port, wait_for
 
 # Slint's private-use code points for keys.
 KEYS = {"Up": "\uf700", "Down": "\uf701", "Left": "\uf702", "Right": "\uf703", "Home": "\uf729", "End": "\uf72b",
-        "PageUp": "\uf72c", "PageDown": "\uf72d", "Tab": "\t", "space": " ", "Return": "\n"}
+        "PageUp": "\uf72c", "PageDown": "\uf72d", "Tab": "\t", "space": " ", "Return": "\n", "Escape": "\x1b"}
 
 
 class Mcp:
@@ -55,6 +55,40 @@ class Mcp:
 
     def act(self, label, action="Default_"):
         self.call("invoke_accessibility_action", elementHandle=self.find(label), action=action)
+
+    def open_dialog(self, app, label, kind):
+        mark = app.mark()
+        self.act(label)
+        app.wait("dialog", mark, kind=kind)
+
+    def close_dialog(self, app):
+        """Also when none is open. The window below takes no clicks while there is a dialog."""
+        if any(event["kind"] != "None" for event in app.events("dialog")[-1:]):
+            mark = app.mark()
+            self.click("Close")
+            app.wait("dialog", mark, kind="None")
+
+    def open_files(self, app, folder):
+        """The dialog that chooses the files of the folder with this name."""
+        self.close_dialog(app)
+        self.open_dialog(app, folder, "Folder")
+        self.open_dialog(app, "Choose files", "Files")
+
+    def expect(self, label, **expected):
+        """Waits until the element is there and has these accessible properties."""
+        seen = {}
+
+        def reached():
+            for found in self.find_all(label):
+                properties = self.call("get_element_properties", elementHandle=found)
+                seen.clear()
+                # What is false or empty is not in the answer.
+                seen.update({name: properties.get(f"accessible{name.capitalize()}") or type(value)()
+                             for name, value in expected.items()})
+                if seen == expected:
+                    return properties
+            return None
+        return wait_for(lambda: f"{label!r} to have {expected}, last seen {seen}", reached, 30)
 
     def click(self, label):
         self.call("click_element", elementHandle=self.find(label))

@@ -1,0 +1,75 @@
+import { Palette } from "std-widgets.slint";
+
+// The colours follow the system.
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Set by the window from its size.
+    in-out property <bool> compact;
+    in-out property <bool> narrow;
+
+    out property <color> base: root.dark ? #1a222f : #ffffff;
+    out property <color> soft: root.dark ? #202a39 : #f5f7fb;
+    out property <color> hover: root.dark ? #273952 : #eff5ff;
+    out property <color> line: root.dark ? #303d50 : #e1e6ee;
+    out property <color> edge: root.dark ? #46566c : #c9d1de;
+    out property <color> ink: root.dark ? #f1f5ff : #17243a;
+    out property <color> sub: root.dark ? #b1bfd4 : #52647c;
+    out property <color> blue: root.dark ? #88b9ff : #1959d6;
+    out property <color> strong: root.dark ? #2465dc : #185be0;
+    out property <color> meter: root.dark ? #77afff : #185be0;
+    out property <color> faint: root.dark ? #293f60 : #e4eeff;
+    out property <color> green: root.dark ? #62d5a5 : #107552;
+    out property <color> dot: root.dark ? #54d9ac : #17ab73;
+    out property <color> bad: root.dark ? #ff9696 : #b03131;
+    out property <color> amber: root.dark ? #ffbd66 : #945100;
+    out property <color> mark: root.dark ? #8192a9 : #74849b;
+    out property <color> sky: root.dark ? #203956 : #e5f1ff;
+
+    out property <length> pad: root.narrow ? 15px : root.compact ? 23px : 32px;
+}
+
+// Whether the keyboard was used last: only then the focus needs a frame.
+export global Input {
+    in-out property <bool> keyboard;
+
+    public function focused(reason: FocusReason) {
+        if reason == FocusReason.tab-navigation {
+            root.keyboard = true;
+        }
+    }
+}
+
+export global Icons {
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> ok: @image-url("icons/ok.svg");
+    out property <image> sync: @image-url("icons/sync.svg");
+    out property <image> pc: @image-url("icons/pc.svg");
+    out property <image> laptop: @image-url("icons/laptop.svg");
+    out property <image> plus: @image-url("icons/plus.svg");
+    out property <image> right: @image-url("icons/right.svg");
+    out property <image> down: @image-url("icons/down.svg");
+    out property <image> arrow: @image-url("icons/arrow.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> minus: @image-url("icons/minus.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> clock: @image-url("icons/clock.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> play: @image-url("icons/play.svg");
+    out property <image> up: @image-url("icons/up.svg");
+    out property <image> download: @image-url("icons/download.svg");
+    out property <image> alert: @image-url("icons/alert.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> file: @image-url("icons/file.svg");
+    out property <image> wifi: @image-url("icons/wifi.svg");
+
+    // Six colours tell folders apart; Syncthing knows nothing about what a folder is for.
+    pure public function folder-colored(color: int) -> image {
+        color == 0 ? @image-url("icons/folder-0.svg")
+            : color == 1 ? @image-url("icons/folder-1.svg")
+            : color == 2 ? @image-url("icons/folder-2.svg")
+            : color == 3 ? @image-url("icons/folder-3.svg")
+            : color == 4 ? @image-url("icons/folder-4.svg")
+            : @image-url("icons/folder-5.svg")
+    }
+}

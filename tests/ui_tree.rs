@@ -1,15 +1,17 @@
-//! The window without a display: tree, keyboard and accessibility.
+//! The dialog with the files of a folder, without a display: tree, keyboard and accessibility.
 
 use avoska_desktop::events::{Ctl, Notice};
+use avoska_desktop::gen_ui::{Data, DialogKind};
+use avoska_desktop::problem::{Msg, Problem};
 use avoska_desktop::selection::Rules;
-use avoska_desktop::state::{Conn, Shared};
+use avoska_desktop::state::{ConnState, Shared};
 use avoska_desktop::types::BrowseEntry;
 use avoska_desktop::ui::Ui;
 use avoska_desktop::worker::{Command, Reply, Selection};
 use i_slint_backend_testing::{AccessibleRole, ElementHandle, init_no_event_loop};
 use serde_json::json;
 use slint::platform::{Key, WindowEvent};
-use slint::{ComponentHandle, Model, SharedString};
+use slint::{ComponentHandle, Global, Model, SharedString};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
@@ -17,7 +19,9 @@ use std::sync::{Arc, mpsc};
 struct Test {
     ui: Rc<Ui>,
     shared: Arc<Shared>,
+    /// The requests for the thread that works on files.
     commands: mpsc::Receiver<Command>,
+    _config: mpsc::Receiver<Command>,
     _ctl: mpsc::Receiver<Ctl>,
 }
 
@@ -29,25 +33,32 @@ fn file(name: &str) -> BrowseEntry {
     BrowseEntry { name: name.into(), size: 2048, is_dir: false }
 }
 
-/// A connected window that shows the folder `f` with the given top level.
+/// A connected window with the open dialog for the files of `f`, which has the given top level.
 fn open(entries: Vec<BrowseEntry>, selection: Selection) -> Test {
     init_no_event_loop();
     let shared = Arc::new(Shared::default());
     {
         let mut state = shared.state();
-        state.conn = Conn::Connected;
+        state.conn = ConnState::Connected;
         let config = json!({ "folders": [{ "id": "f", "label": "Files" }, { "id": "g" }] });
         state.set_config(serde_json::from_value(config).unwrap());
     }
+    let (config_tx, _config) = mpsc::channel();
     let (commands_tx, commands) = mpsc::channel();
     let (ctl_tx, _ctl) = mpsc::channel();
-    let ui = Ui::new(shared.clone(), commands_tx, ctl_tx).unwrap();
-    let test = Test { ui, shared, commands, _ctl };
+    let ui = Ui::new(shared.clone(), config_tx, commands_tx, ctl_tx).unwrap();
+    slint::select_bundled_translation("en").unwrap();
+    let test = Test { ui, shared, commands, _config, _ctl };
     test.ui.show();
+    test.data().invoke_open_dialog(DialogKind::Files, 0);
     assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "f"));
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection });
     test.answer("", entries);
     test
+}
+
+fn system(text: &str) -> Problem {
+    Problem::new(Msg::System, text)
 }
 
 fn unlocked() -> Selection {
@@ -55,6 +66,10 @@ fn unlocked() -> Selection {
 }
 
 impl Test {
+    fn data(&self) -> Data<'_> {
+        Data::get(&self.ui.window)
+    }
+
     fn command(&self) -> Command {
         self.commands.try_recv().expect("a command for the worker")
     }
@@ -73,7 +88,7 @@ impl Test {
             panic!("not a request for a directory")
         };
         assert_eq!(prefix, expected);
-        let entries = Err("no answer".into());
+        let entries = Err(system("no answer"));
         self.ui.on_reply(Reply::Browsed { folder, request, entries });
     }
 
@@ -92,14 +107,14 @@ impl Test {
     }
 
     fn names(&self) -> Vec<String> {
-        self.ui.window.get_tree().iter().map(|row| row.name.into()).collect()
+        self.data().get_tree().iter().map(|row| row.name.into()).collect()
     }
 
     /// Moves the focus into the tree the way a user of the keyboard does.
     fn focus_tree(&self) {
         let focused = Rc::new(Cell::new(false));
         let seen = focused.clone();
-        self.ui.window.on_tree_focused(move |focus| seen.set(focus));
+        self.data().on_tree_focused(move |focus| seen.set(focus));
         for _ in 0..20 {
             self.key(Key::Tab);
             if focused.get() {
@@ -137,7 +152,7 @@ fn rows_describe_themselves_to_assistive_technology() {
 #[test]
 fn keyboard_walks_through_the_tree() {
     let test = open(vec![dir("a"), dir("b"), file("c")], unlocked());
-    let row = || test.ui.window.get_current_row();
+    let row = || test.data().get_current_row();
     test.focus_tree();
     assert_eq!(row(), 0);
     test.key(Key::RightArrow);
@@ -148,7 +163,7 @@ fn keyboard_walks_through_the_tree() {
     test.key(Key::DownArrow);
     test.key(Key::Space);
     assert_eq!(test.element("a2").accessible_checked(), Some(false));
-    assert!(test.ui.window.get_selection_dirty());
+    assert!(test.data().get_selection_dirty());
     test.key(Key::LeftArrow);
     assert_eq!(row(), 0);
     test.key(Key::LeftArrow);
@@ -174,9 +189,9 @@ fn apply_sends_the_changes_and_discard_drops_them() {
 
     test.element("b").invoke_accessible_default_action();
     // Changes of one folder survive a look at another one.
-    test.ui.window.invoke_select_folder(1);
-    assert!(!test.ui.window.get_selection_dirty());
-    test.ui.window.invoke_select_folder(0);
+    test.data().invoke_open_dialog(DialogKind::Files, 1);
+    assert!(!test.data().get_selection_dirty());
+    test.data().invoke_open_dialog(DialogKind::Files, 0);
     assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "g"));
     assert!(matches!(test.command(), Command::LoadIgnores { folder } if folder == "f"));
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
@@ -190,7 +205,7 @@ fn apply_sends_the_changes_and_discard_drops_them() {
     assert!(!rules.is_included("b"));
     let selection = Selection { rules, ..unlocked() };
     test.ui.on_reply(Reply::Applied { folder, selection, error: None });
-    assert!(!test.ui.window.get_selection_dirty());
+    assert!(!test.data().get_selection_dirty());
     assert_eq!(test.element("b").accessible_checked(), Some(false));
 }
 
@@ -201,32 +216,32 @@ fn a_failed_save_keeps_the_changes_unless_they_are_outdated() {
     let failed = |selection| Reply::Applied {
         folder: "f".into(),
         selection,
-        error: Some("no connection".into()),
+        error: Some(system("no connection")),
     };
-    let locked = Selection { locked: Some("no connection".into()), ..unlocked() };
+    let locked = Selection { locked: Some(system("no connection")), ..unlocked() };
     test.ui.on_reply(failed(locked));
-    assert!(test.ui.window.get_selection_dirty());
-    assert_eq!(test.ui.window.get_message(), "no connection");
+    assert!(test.data().get_selection_dirty());
+    assert_eq!(test.data().get_message(), "no connection");
 
     let mut theirs = Rules::default();
     theirs.set("other", false);
     test.ui.on_reply(failed(Selection { rules: theirs, ..unlocked() }));
-    assert!(!test.ui.window.get_selection_dirty());
+    assert!(!test.data().get_selection_dirty());
     assert_eq!(test.element("b").accessible_checked(), Some(true));
 }
 
 #[test]
 fn locked_selection_and_pause_are_explained() {
-    let locked = Selection { locked: Some("Broken.".into()), ..unlocked() };
+    let locked = Selection { locked: Some(system("Broken.")), ..unlocked() };
     let test = open(vec![file("b")], locked);
     assert_eq!(test.element("b").accessible_enabled(), Some(false));
-    assert!(test.ui.window.get_tree_notice().contains("Broken."));
+    assert!(test.data().get_tree_notice().contains("Broken."));
     test.element("b").invoke_accessible_default_action();
     assert_eq!(test.element("b").accessible_checked(), Some(true));
 
     test.shared.state().folders.get_mut("f").unwrap().paused = true;
     test.ui.on_notice(Notice::Changed);
-    assert_eq!(test.ui.window.get_tree_placeholder(), "This folder is paused.");
+    assert_eq!(test.data().get_tree_placeholder(), "This folder is paused.");
     assert!(test.commands.try_recv().is_err(), "nothing is loaded from a paused folder");
 }
 
@@ -262,7 +277,7 @@ fn a_failed_top_level_can_be_loaded_again() {
     content_changed(&test, 1);
     test.command();
     test.fail("");
-    assert_eq!(test.ui.window.get_tree_placeholder(), "This folder is empty.");
+    assert_eq!(test.data().get_tree_placeholder(), "This folder is empty.");
 
     test.shared.state().folders.get_mut("f").unwrap().paused = true;
     test.ui.on_notice(Notice::Changed);
@@ -271,7 +286,7 @@ fn a_failed_top_level_can_be_loaded_again() {
     test.command();
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
     test.fail("");
-    assert_eq!(test.ui.window.get_tree_placeholder(), "The content could not be loaded.");
+    assert_eq!(test.data().get_tree_placeholder(), "The content could not be loaded.");
     test.element("Refresh the files").invoke_accessible_default_action();
     test.command();
     test.ui.on_reply(Reply::Ignores { folder: "f".into(), selection: unlocked() });
@@ -324,10 +339,10 @@ fn a_top_level_that_failed_across_a_reconnect_is_loaded_again() {
 fn every_reconnect_loads_the_folder_again() {
     let test = open(vec![file("a")], unlocked());
     let reconnect = || {
-        test.shared.state().conn = Conn::NotRunning;
+        test.shared.state().conn = ConnState::NotRunning;
         test.ui.on_notice(Notice::Changed);
         let mut state = test.shared.state();
-        state.conn = Conn::Connected;
+        state.conn = ConnState::Connected;
         state.connects += 1;
         drop(state);
         test.ui.on_notice(Notice::Changed);
@@ -365,10 +380,10 @@ fn refresh_keeps_open_directories_and_changes() {
     test.answer("d", vec![file("added"), file("in")]);
     // This directory is gone, so nobody has to know that it cannot be loaded.
     test.fail("gone");
-    assert_eq!(test.ui.window.get_message(), "");
+    assert_eq!(test.data().get_message(), "");
     assert_eq!(test.names(), ["d", "added", "in", "new", "x"]);
     assert_eq!(test.element("in").accessible_checked(), Some(false));
-    assert!(test.ui.window.get_selection_dirty());
+    assert!(test.data().get_selection_dirty());
 }
 
 #[test]
@@ -382,9 +397,9 @@ fn applying_to_a_paused_folder_says_that_it_is_saved() {
     let selection = Selection { rules, ..unlocked() };
     test.ui.on_reply(Reply::Applied { folder: "f".into(), selection, error: None });
     assert!(test.commands.try_recv().is_err(), "nothing is loaded from a paused folder");
-    assert!(test.ui.window.get_tree_placeholder().contains("The selection is saved"));
-    assert_eq!(test.ui.window.get_message(), "");
-    assert!(!test.ui.window.get_selection_dirty());
+    assert!(test.data().get_tree_placeholder().contains("The selection is saved"));
+    assert_eq!(test.data().get_message(), "");
+    assert!(!test.data().get_selection_dirty());
 }
 
 #[test]
@@ -397,7 +412,7 @@ fn a_change_made_while_applying_is_kept() {
     let selection = Selection { rules, ..unlocked() };
     test.ui.on_reply(Reply::Applied { folder: "f".into(), selection, error: None });
     assert_eq!(test.element("a").accessible_checked(), Some(true));
-    assert!(test.ui.window.get_selection_dirty(), "the way back is not saved yet");
+    assert!(test.data().get_selection_dirty(), "the way back is not saved yet");
     test.element("Apply").invoke_accessible_default_action();
     let Command::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
     assert!(!baseline.is_included("a") && rules.is_empty());
@@ -409,7 +424,7 @@ fn patterns_after_the_block_are_explained_and_apply_moves_it() {
     rules.set("a", false);
     let selection = Selection { rules, user_patterns: true, block_wins: true, ..unlocked() };
     let test = open(vec![file("a")], selection);
-    assert!(test.ui.window.get_tree_notice().contains("checkboxes win"));
+    assert!(test.data().get_tree_notice().contains("checkboxes win"));
     test.element("Apply").invoke_accessible_default_action();
     let Command::Apply { baseline, rules, .. } = test.command() else { panic!("not applied") };
     assert_eq!(baseline, rules);
@@ -420,7 +435,7 @@ fn nothing_reaches_the_window_while_it_is_hidden() {
     let test = open(vec![], unlocked());
     test.shared.set_visible(false);
     test.shared.state().folders.get_mut("g").unwrap().paused = true;
-    let state = || test.ui.window.get_folders().row_data(1).unwrap().state;
+    let state = || test.data().get_folders().row_data(1).unwrap().state;
     let before = state();
     test.ui.on_notice(Notice::Changed);
     assert_eq!(state(), before);
@@ -435,7 +450,7 @@ fn two_hundred_thousand_rows() {
     test.focus_tree();
     let started = std::time::Instant::now();
     test.key(Key::End);
-    assert_eq!(test.ui.window.get_current_row(), 199_999);
+    assert_eq!(test.data().get_current_row(), 199_999);
     test.element("file-199999");
     test.key(Key::Home);
     test.element("file-000000");
@@ -443,7 +458,7 @@ fn two_hundred_thousand_rows() {
         test.key(Key::PageDown);
     }
     test.key(Key::Space);
-    assert!(test.ui.window.get_selection_dirty());
+    assert!(test.data().get_selection_dirty());
     assert!(
         ElementHandle::find_by_accessible_label(&test.ui.window, "file-000000").next().is_none()
     );

@@ -2,8 +2,11 @@
 //! tests can use the same code as the binary.
 
 pub mod client;
+pub mod edit;
 pub mod events;
+pub mod local;
 pub mod locate;
+pub mod problem;
 pub mod selection;
 pub mod shell;
 pub mod state;

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use avoska_desktop::events::Watcher;
+use avoska_desktop::local::{self, Local};
 use avoska_desktop::locate::Locator;
 use avoska_desktop::shell::{self, Instance};
 use avoska_desktop::state::Shared;
@@ -74,20 +75,24 @@ fn main() -> Result<(), Box<dyn Error>> {
         Instance::Second => return Ok(()),
     };
 
-    let shared = Arc::new(Shared::default());
+    let shared = Arc::new(Shared::new(Local::load(local::path(&app_name))));
     let (command_tx, command_rx) = mpsc::channel();
+    let (files_tx, files_rx) = mpsc::channel();
     let (ctl_tx, ctl_rx) = mpsc::channel();
-    let ui = Ui::new(shared.clone(), command_tx.clone(), ctl_tx)?;
-    // This also tells whether the box in About is checked.
+    let ui = Ui::new(shared.clone(), command_tx.clone(), files_tx, ctl_tx)?;
+    // This also tells whether the switch in the settings is on.
     command_tx.send(Command::ReadAutostart)?;
 
     let notify = Box::new(|notice| ui::post(|ui| ui.on_notice(notice)));
     let watcher =
         Watcher::new(shared.clone(), Locator::new(options.syncthing_home), ctl_rx, notify);
     thread::Builder::new().name("st-events".into()).spawn(|| watcher.run())?;
-    thread::Builder::new().name("st-worker".into()).spawn(move || {
-        worker::run(shared, &app_name, command_rx, |reply| ui::post(|ui| ui.on_reply(reply)));
-    })?;
+    for (name, commands) in [("st-config", command_rx), ("st-files", files_rx)] {
+        let (shared, app_name) = (shared.clone(), app_name.clone());
+        thread::Builder::new().name(name.into()).spawn(move || {
+            worker::run(shared, &app_name, commands, |reply| ui::post(|ui| ui.on_reply(reply)));
+        })?;
+    }
     thread::Builder::new().name("instance".into()).spawn(|| {
         shell::serve(listener, |command| match command {
             shell::SHOW => ui::post(|ui| ui.show()),

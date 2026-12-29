@@ -1,0 +1,418 @@
+import { ListView } from "std-widgets.slint";
+import { CellData, CellState, DeviceRow, FolderMode, FolderRow, RowState } from "types.slint";
+import { Icons, Input, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { DeviceIcon, FocusFrame, Icon, Label, Line } from "controls.slint";
+
+// Shows the state and cannot be changed, so an empty one does not look like a checkbox.
+export component CellMark inherits Rectangle {
+    in property <CellData> data;
+    private property <bool> filled: root.data.state == CellState.shared;
+    private property <bool> open: root.data.state == CellState.waiting || root.data.state == CellState.waiting-offline
+        || root.data.state == CellState.paused-there;
+    width: 22px;
+    height: 22px;
+    if root.filled || root.open: Rectangle {
+        border-radius: 6px;
+        border-width: root.open ? 1px : 0px;
+        border-color: Theme.blue;
+        background: root.filled ? Theme.strong : Theme.hover;
+        opacity: root.data.dim ? 0.45 : 1;
+        Icon {
+            size: 15px;
+            source: root.filled ? Icons.check : root.data.state == CellState.paused-there ? Icons.pause : Icons.clock;
+            colorize: root.filled ? white : Theme.blue;
+        }
+    }
+    if !root.filled && !root.open: Rectangle {
+        width: 9px;
+        height: 2px;
+        border-radius: 1px;
+        background: Theme.edge;
+    }
+    if root.data.state == CellState.offered: Rectangle {
+        x: 16px;
+        y: 0;
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: #f06a3f;
+    }
+}
+
+export component StateLabel inherits HorizontalLayout {
+    in property <FolderRow> folder;
+    in property <length> font-size: 13px;
+    private property <color> color: root.folder.state == RowState.error ? Theme.bad
+        : root.folder.state == RowState.syncing || root.folder.state == RowState.waiting-answer ? Theme.blue
+        : root.folder.state == RowState.behind || root.folder.state == RowState.differs ? Theme.amber
+        : root.folder.state == RowState.up-to-date ? Theme.green : Theme.sub;
+    spacing: 7px;
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 17px;
+            colorize: root.color;
+            source: root.folder.state == RowState.error || root.folder.state == RowState.behind || root.folder.state == RowState.differs ? Icons.alert
+                : root.folder.state == RowState.paused ? Icons.pause
+                : root.folder.state == RowState.syncing || root.folder.state == RowState.scanning || root.folder.state == RowState.starting ? Icons.sync
+                : root.folder.state == RowState.waiting-device || root.folder.state == RowState.waiting-answer ? Icons.clock
+                : root.folder.state == RowState.only-here ? Icons.laptop : Icons.ok;
+        }
+    }
+    Label {
+        text: Strings.row(root.folder);
+        font-size: root.font-size;
+        color: root.color;
+        horizontal-stretch: 1;
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <DeviceRow> device;
+    in property <int> index;
+    in property <bool> current;
+    callback opened();
+    border-radius: 7px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.device.name;
+    accessible-description: Strings.device-state(root.device);
+    accessible-item-index: root.index;
+    accessible-action-default => { root.opened(); }
+    touch := TouchArea {
+        clicked => { root.opened(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        padding-left: 3px;
+        padding-right: 3px;
+        HorizontalLayout {
+            alignment: center;
+            DeviceIcon {
+                online: root.device.connected && !root.device.paused;
+                behind: touch.has-hover ? Theme.hover : Theme.soft;
+            }
+        }
+        Label {
+            text: root.device.name;
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            color: root.device.connected && !root.device.paused ? Theme.ink : Theme.sub;
+        }
+    }
+    FocusFrame { active: root.current; }
+}
+
+component FolderCell inherits Rectangle {
+    in property <FolderRow> folder;
+    in property <int> index;
+    in property <bool> current;
+    in property <bool> hovered;
+    callback opened();
+    accessible-role: button;
+    accessible-label: root.folder.label;
+    accessible-description: Strings.row-description(root.folder);
+    accessible-item-index: root.index;
+    accessible-action-default => { root.opened(); }
+    HorizontalLayout {
+        padding-left: Theme.narrow ? 5px : 13px;
+        padding-right: 8px;
+        spacing: Theme.narrow ? 7px : 12px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: Theme.narrow ? 30px : Theme.compact ? 34px : 39px;
+                height: self.width;
+                source: Icons.folder-colored(root.folder.color);
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Label {
+                text: root.folder.label;
+                font-size: Theme.compact ? 14px : 15px;
+                font-weight: 600;
+                color: root.hovered ? Theme.blue : Theme.ink;
+            }
+            Label {
+                text: root.folder.dirty ? @tr("Selection not applied")
+                    : (root.folder.mode == FolderMode.encrypted ? @tr("Encrypted data") + " · " : "")
+                        + Strings.size-and-files(root.folder, Theme.narrow || root.folder.mode == FolderMode.encrypted);
+                font-size: 12.5px;
+                color: root.folder.dirty ? Theme.amber : Theme.sub;
+            }
+        }
+    }
+    FocusFrame { active: root.current; }
+}
+
+component Cell inherits Rectangle {
+    in property <CellData> data;
+    in property <FolderRow> folder;
+    in property <DeviceRow> device;
+    in property <int> index;
+    in property <bool> current;
+    private property <bool> partly: root.data.state == CellState.shared && !root.data.dim && root.data.percent < 100;
+    accessible-role: checkbox;
+    accessible-label: @tr("{0}, {1}", root.folder.label, root.device.name);
+    accessible-description: Strings.cell(root.data, root.device);
+    accessible-checkable: true;
+    accessible-checked: root.data.state != CellState.off && root.data.state != CellState.offered;
+    accessible-read-only: true;
+    accessible-item-index: root.index;
+    mark := CellMark {
+        y: (parent.height - self.height) / 2 - (root.partly ? 7px : 0px);
+        data: root.data;
+    }
+    if root.partly: Label {
+        y: mark.y + mark.height + 1px;
+        text: Strings.percent(root.data.percent);
+        font-size: 11px;
+        color: Theme.blue;
+        horizontal-alignment: center;
+    }
+    FocusFrame {
+        x: mark.x - 6px;
+        y: mark.y - 6px;
+        width: mark.width + 12px;
+        height: mark.height + 12px;
+        active: root.current;
+    }
+}
+
+component ScrollBarX inherits Rectangle {
+    in-out property <length> value;
+    in property <length> maximum;
+    private property <length> thumb: max(30px, root.width * root.width / (root.width + root.maximum));
+    private property <length> from;
+    height: 12px;
+    Rectangle {
+        x: root.maximum <= 0px ? 0px : (root.width - self.width) * (root.value / root.maximum);
+        width: root.thumb;
+        height: touch.has-hover ? 7px : 4px;
+        border-radius: self.height / 2;
+        background: touch.has-hover ? Theme.mark : Theme.edge;
+    }
+    touch := TouchArea {
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.from = root.value;
+            }
+        }
+        moved => {
+            root.value = clamp(root.from + (self.mouse-x - self.pressed-x) * (root.maximum / max(1px, root.width - root.thumb)), 0px, root.maximum);
+        }
+    }
+}
+
+// The folders are the rows and the devices the columns. The keyboard has one cursor: row 0 has the
+// devices, column 0 has the folders.
+export component Matrix inherits Rectangle {
+    in property <[FolderRow]> folders;
+    in property <[DeviceRow]> devices;
+    min-height: root.head-height + root.row-height + 12px;
+    private property <int> row-now: 1;
+    private property <int> column-now;
+    callback open-folder(int);
+    callback open-device(int);
+    callback moved(int, int);
+
+    private property <length> row-height: Theme.compact ? 50px : 59px;
+    private property <length> head-height: Theme.compact ? 54px : 63px;
+    private property <int> count: root.devices.length;
+    private property <length> least: Theme.narrow ? 75px : 88px;
+    // As wide as the shares of the space allow, and never narrower than what they show needs.
+    private property <length> share: root.width / (3.2 + root.count);
+    private property <length> folder-width: root.count == 0 ? root.width / 2 : max(Theme.narrow ? 166px : 210px, 1.9 * root.share);
+    private property <length> state-width: root.count == 0 ? root.width / 2 : max(Theme.narrow ? 129px : 151px, 1.3 * root.share);
+    private property <length> fixed: root.folder-width + root.state-width;
+    private property <length> device-width: root.count == 0 ? 0px : max(root.least, (root.width - root.fixed) / root.count);
+    // A pixel more is only an error of rounding.
+    private property <length> excess: root.device-width * root.count - (root.width - root.fixed);
+    private property <length> hidden: root.excess < 1px ? 0px : root.excess;
+    private property <length> scroll-x;
+    private property <length> shift: min(root.scroll-x, root.hidden);
+    private property <int> page: max(1, floor(list.visible-height / root.row-height) - 1);
+    // The lists can become shorter.
+    private property <int> at-row: min(root.row-now, root.folders.length);
+    private property <int> at-column: min(root.column-now, root.count);
+
+    public function focus-table() {
+        scope.focus();
+    }
+
+    // Of the mouse.
+    function point-to(row: int, column: int) {
+        Input.keyboard = false;
+        scope.focus();
+        root.go-to(row, column);
+    }
+
+    function go-to(row: int, column: int) {
+        root.row-now = root.count == 0 ? clamp(row, 1, root.folders.length) : clamp(row, 0, root.folders.length);
+        root.column-now = clamp(column, root.row-now == 0 ? 1 : 0, root.count);
+        if root.row-now > 0 {
+            list.ensure-row-visible(root.row-now - 1, ScrollBehavior.instant);
+        }
+        if root.column-now > 0 {
+            root.scroll-x = clamp(root.shift, root.column-now * root.device-width - (root.width - root.fixed), (root.column-now - 1) * root.device-width);
+        }
+        root.moved(root.row-now, root.column-now);
+    }
+
+    scope := FocusScope {
+        accessible-role: table;
+        accessible-label: @tr("Folders and devices");
+        accessible-delegate-focus: root.at-row * (root.count + 1) + root.at-column;
+        focus-gained(reason) => { Input.focused(reason); }
+        key-pressed(event) => {
+            if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.folders.length == 0 {
+                return reject;
+            }
+            Input.keyboard = true;
+            if event.text == Key.UpArrow {
+                // There is no device above the names of the folders.
+                if root.at-row > 1 || root.at-column > 0 {
+                    root.go-to(root.at-row - 1, root.at-column);
+                }
+            } else if event.text == Key.DownArrow {
+                root.go-to(root.at-row + 1, root.at-column);
+            } else if event.text == Key.LeftArrow {
+                root.go-to(root.at-row, root.at-column - 1);
+            } else if event.text == Key.RightArrow {
+                root.go-to(root.at-row, root.at-column + 1);
+            } else if event.text == Key.Home {
+                root.go-to(root.at-row, 0);
+            } else if event.text == Key.End {
+                root.go-to(root.at-row, root.count);
+            } else if event.text == Key.PageUp {
+                root.go-to(max(1, root.at-row - root.page), root.at-column);
+            } else if event.text == Key.PageDown {
+                root.go-to(root.at-row + root.page, root.at-column);
+            } else if event.text == Key.Return || event.text == Key.Space {
+                if root.at-row == 0 {
+                    root.open-device(root.at-column - 1);
+                } else {
+                    root.open-folder(root.at-row - 1);
+                }
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+
+        // Placed by hand: a layout would need the width of the columns, which needs the layout.
+        head := Rectangle {
+            y: 0;
+            height: root.head-height;
+            border-radius: 9px;
+            background: Theme.soft;
+            Label {
+                x: 14px;
+                width: root.folder-width - 14px;
+                text: @tr("Folder");
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.sub;
+            }
+            Label {
+                x: root.folder-width;
+                width: root.state-width;
+                text: @tr("State");
+                font-size: 13px;
+                font-weight: 600;
+                color: Theme.sub;
+            }
+            Rectangle {
+                x: root.fixed;
+                width: root.width - root.fixed;
+                clip: true;
+                for device[index] in root.devices: HeaderCell {
+                    x: index * root.device-width - root.shift;
+                    width: root.device-width;
+                    device: device;
+                    index: index + 1;
+                    current: scope.has-focus && root.at-row == 0 && root.at-column == index + 1;
+                    opened => {
+                        root.point-to(0, index + 1);
+                        root.open-device(index);
+                    }
+                }
+            }
+        }
+        list := ListView {
+            // The cells are children of the table above, not of a list.
+            accessible-role: none;
+            y: root.head-height;
+            height: parent.height - self.y - (root.hidden > 0px ? 12px : 0px);
+            for folder[index] in root.folders: Rectangle {
+                width: list.visible-width;
+                height: root.row-height;
+                background: touch.has-hover ? Theme.soft : transparent;
+                touch := TouchArea {
+                    clicked => {
+                        root.point-to(index + 1, self.mouse-x < root.fixed ? 0
+                            : 1 + floor((self.mouse-x - root.fixed + root.shift) / root.device-width));
+                        root.open-folder(index);
+                    }
+                    scroll-event(event) => {
+                        if event.delta-x != 0px && root.hidden > 0px {
+                            root.scroll-x = clamp(root.shift - event.delta-x, 0px, root.hidden);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+                FolderCell {
+                    x: 0;
+                    width: root.folder-width;
+                    folder: folder;
+                    index: (index + 1) * (root.count + 1);
+                    current: scope.has-focus && root.at-row == index + 1 && root.at-column == 0;
+                    hovered: touch.has-hover;
+                    opened => {
+                        root.go-to(index + 1, 0);
+                        root.open-folder(index);
+                    }
+                }
+                StateLabel {
+                    x: root.folder-width;
+                    width: root.state-width - 6px;
+                    folder: folder;
+                    font-size: Theme.narrow ? 12px : 13px;
+                }
+                Rectangle {
+                    x: root.fixed;
+                    width: root.width - root.fixed;
+                    clip: true;
+                    for cell[at] in folder.cells: Cell {
+                        x: at * root.device-width - root.shift;
+                        width: root.device-width;
+                        height: parent.height;
+                        data: cell;
+                        folder: folder;
+                        device: root.devices[at];
+                        index: (index + 1) * (root.count + 1) + at + 1;
+                        current: scope.has-focus && root.at-row == index + 1 && root.at-column == at + 1;
+                    }
+                }
+                if index < root.folders.length - 1: Line {
+                    y: parent.height - 1px;
+                }
+            }
+        }
+        if root.hidden > 0px: ScrollBarX {
+            x: root.fixed;
+            y: parent.height - self.height;
+            width: root.width - root.fixed;
+            value <=> root.scroll-x;
+            maximum: root.hidden;
+        }
+    }
+}

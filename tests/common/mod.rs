@@ -211,6 +211,13 @@ impl Syncthing {
         stats["f"]["lastScan"].as_str().is_some_and(|time| !time.starts_with("0001-"))
     }
 
+    /// The own ID of an instance that does not run.
+    pub fn configured_id(&self) -> String {
+        let xml = std::fs::read_to_string(self.home().join("config.xml")).unwrap();
+        let start = xml.find("<device id=\"").unwrap() + "<device id=\"".len();
+        xml[start..start + xml[start..].find('"').unwrap()].to_owned()
+    }
+
     pub fn id(&self) -> String {
         self.client().system_status().unwrap().my_id
     }

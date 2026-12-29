@@ -2,6 +2,7 @@
 
 mod common;
 
+use avoska_desktop::problem::Problem;
 use avoska_desktop::selection::Rules;
 use avoska_desktop::worker::{apply, load_selection, write_checked};
 use common::{Syncthing, wait_for};
@@ -23,7 +24,7 @@ fn excluded(paths: &[&str]) -> Rules {
     rules
 }
 
-fn save(syncthing: &Syncthing, baseline: &Rules, rules: &Rules) -> Result<(), String> {
+fn save(syncthing: &Syncthing, baseline: &Rules, rules: &Rules) -> Result<(), Problem> {
     apply(&syncthing.client(), WINDOWS, "f", baseline, rules)
 }
 

@@ -1,17 +1,18 @@
 //! Finds the configuration of the local Syncthing and reads its address and API key from it.
 
 use crate::client::{ApiKey, Endpoint};
+use crate::problem::{Msg, Problem};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Located {
     Found(Endpoint),
     /// No `config.xml` in any of these directories.
     NotFound(Vec<PathBuf>),
     /// Syncthing is set up in a way this application cannot use.
-    Unsupported(String),
+    Unsupported(Problem),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,28 +65,31 @@ pub fn candidates(
 }
 
 pub fn parse_config(xml: &str) -> Located {
-    let unsupported = |reason: &str| Located::Unsupported(reason.to_owned());
-    let Ok(document) = roxmltree::Document::parse(xml) else {
-        return unsupported("config.xml cannot be read");
+    let unsupported = |what: Msg| Located::Unsupported(what.into());
+    let unreadable =
+        |detail: &str| Located::Unsupported(Problem::new(Msg::ConfigUnreadable, detail));
+    let document = match roxmltree::Document::parse(xml) {
+        Ok(document) => document,
+        Err(error) => return unreadable(&error.to_string()),
     };
     let Some(gui) = document.root_element().children().find(|node| node.has_tag_name("gui")) else {
-        return unsupported("config.xml has no GUI section");
+        return unreadable("no <gui> in config.xml");
     };
     if gui.attribute("enabled") == Some("false") {
-        return unsupported("the Syncthing GUI and API are switched off");
+        return unsupported(Msg::GuiOff);
     }
     if gui.attribute("tls") == Some("true") {
-        return unsupported("the Syncthing GUI uses HTTPS, which this version does not support");
+        return unsupported(Msg::Https);
     }
     let text = |tag: &str| {
         let node = gui.children().find(|node| node.has_tag_name(tag));
         node.and_then(|node| node.text()).unwrap_or("").trim()
     };
     let Some(addr) = loopback(text("address")) else {
-        return unsupported("the Syncthing GUI address is not a TCP port on this computer");
+        return unsupported(Msg::NotLocal);
     };
     match text("apikey") {
-        "" => unsupported("config.xml has no API key"),
+        "" => unsupported(Msg::NoApiKey),
         key => Located::Found(Endpoint { addr, key: ApiKey::new(key) }),
     }
 }
@@ -145,7 +149,7 @@ impl Locator {
             let located = match std::fs::read_to_string(&path) {
                 Ok(xml) => parse_config(&xml),
                 Err(error) => {
-                    return Located::Unsupported(format!("config.xml cannot be read: {error}"));
+                    return Located::Unsupported(Problem::new(Msg::ConfigUnreadable, error));
                 }
             };
             self.cached = Some((path, modified, located.clone()));

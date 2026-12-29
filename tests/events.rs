@@ -4,8 +4,10 @@ mod common;
 
 use avoska_desktop::client::Client;
 use avoska_desktop::events::{Ctl, Notice, Watcher};
+use avoska_desktop::local::Local;
 use avoska_desktop::locate::Locator;
-use avoska_desktop::state::{Conn, FolderState, Shared};
+use avoska_desktop::problem::{Msg, Problem};
+use avoska_desktop::state::{CellState, ConnState, FolderState, PauseAction, Shared};
 use avoska_desktop::worker::{self, Command, Reply};
 use common::{Syncthing, wait_for};
 use serde_json::json;
@@ -20,7 +22,11 @@ struct Running {
 }
 
 fn watch(syncthing: &Syncthing) -> Running {
-    let shared = Arc::new(Shared::default());
+    watch_with(syncthing, Local::default())
+}
+
+fn watch_with(syncthing: &Syncthing, local: Local) -> Running {
+    let shared = Arc::new(Shared::new(local));
     let (ctl, ctl_rx) = mpsc::channel();
     let notices = Arc::new(Mutex::new(Vec::new()));
     let sink = notices.clone();
@@ -32,7 +38,7 @@ fn watch(syncthing: &Syncthing) -> Running {
 }
 
 impl Running {
-    fn wait_conn(&self, conn: Conn) {
+    fn wait_conn(&self, conn: ConnState) {
         wait_for(&format!("{conn:?}"), || self.shared.state().conn == conn);
     }
 
@@ -44,7 +50,7 @@ impl Running {
 
     fn failures(&self) -> usize {
         let notices = self.notices.lock().unwrap();
-        notices.iter().filter(|notice| matches!(notice, Notice::Failed { .. })).count()
+        notices.iter().filter(|notice| matches!(notice, Notice::Failed(_))).count()
     }
 }
 
@@ -52,10 +58,10 @@ impl Running {
 fn follows_start_changes_and_restart() {
     let mut syncthing = Syncthing::stopped();
     let running = watch(&syncthing);
-    running.wait_conn(Conn::NotRunning);
+    running.wait_conn(ConnState::NotRunning);
     syncthing.run();
     running.ctl.send(Ctl::RetryNow).unwrap();
-    running.wait_conn(Conn::Connected);
+    running.wait_conn(ConnState::Connected);
 
     syncthing.write("a.txt", "text");
     syncthing.add_folder(&[]);
@@ -74,10 +80,10 @@ fn follows_start_changes_and_restart() {
     running.wait_folder(FolderState::Idle);
 
     syncthing.stop();
-    running.wait_conn(Conn::NotRunning);
+    running.wait_conn(ConnState::NotRunning);
     syncthing.run();
     running.ctl.send(Ctl::RetryNow).unwrap();
-    running.wait_conn(Conn::Connected);
+    running.wait_conn(ConnState::Connected);
     running.wait_folder(FolderState::Idle);
 
     // Nothing asks for window updates while the window is hidden.
@@ -89,28 +95,121 @@ fn follows_start_changes_and_restart() {
     running.thread.join().unwrap();
 }
 
-#[test]
-fn pause_all_and_resume() {
-    let (one, _two) = Syncthing::pair();
-    let running = watch(&one);
-    running.shared.set_visible(true);
-    running.wait_conn(Conn::Connected);
+/// Runs one command and waits for its reply.
+fn command(running: &Running, command: Command) -> Result<(), Problem> {
     let (commands, commands_rx) = mpsc::channel();
     let (replies, replies_rx) = mpsc::channel();
-    let shared = running.shared.clone();
-    std::thread::spawn(move || {
-        worker::run(shared, "test", commands_rx, |reply| replies.send(reply).unwrap());
-    });
-    for paused in [true, false] {
-        commands.send(Command::PauseAll(paused)).unwrap();
-        assert!(matches!(replies_rx.recv().unwrap(), Reply::Done(Ok(()))));
-        wait_for("the paused state", || running.shared.state().tray().paused == paused);
-        let config = one.client().config().unwrap();
-        let own = one.id();
-        let others = config.devices.iter().filter(|device| device.device_id != own);
-        assert!(others.into_iter().all(|device| device.paused == paused));
+    commands.send(command).unwrap();
+    drop(commands);
+    worker::run(running.shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    match replies_rx.try_recv().unwrap() {
+        Reply::Paused(done) | Reply::FolderAdded(done) => done,
+        other => panic!("{other:?}"),
     }
-    assert!(running.notices.lock().unwrap().iter().any(|n| matches!(n, Notice::Changed)));
+}
+
+#[test]
+fn resume_leaves_a_pause_of_the_user_alone() {
+    let (one, two) = Syncthing::pair();
+    let (two, other) = (two.id(), Syncthing::stopped().configured_id());
+    one.request("POST", "/rest/config/devices", json!({ "deviceID": other, "paused": true }));
+    let paused = || {
+        let devices = one.client().config().unwrap().devices;
+        let find = |id: &str| devices.iter().find(|it| it.device_id == id).unwrap().paused;
+        (find(&two), find(&other))
+    };
+    let set = |id: &str, paused: bool| {
+        one.request("PATCH", &format!("/rest/config/devices/{id}"), json!({ "paused": paused }));
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let local = || Local::load(Some(dir.path().join("state.json")));
+
+    let running = watch_with(&one, local());
+    running.shared.set_visible(true);
+    running.wait_conn(ConnState::Connected);
+    let action = |running: &Running| running.shared.state().tray().action;
+    assert_eq!(action(&running), PauseAction::Pause);
+    assert_eq!(command(&running, Command::Pause), Ok(()));
+    // The reply comes after the state.
+    assert_eq!((paused(), action(&running)), ((true, true), PauseAction::Resume));
+
+    // Another run of the application still knows which pause is its own.
+    running.ctl.send(Ctl::Quit).unwrap();
+    let running = watch_with(&one, local());
+    running.wait_conn(ConnState::Connected);
+    assert_eq!(action(&running), PauseAction::Resume);
+    assert_eq!(command(&running, Command::Resume), Ok(()));
+    assert_eq!((paused(), action(&running)), ((false, true), PauseAction::Pause));
+
+    // Resumed and paused again in Syncthing: this pause belongs to the user.
+    assert_eq!(command(&running, Command::Pause), Ok(()));
+    set(&two, false);
+    wait_for("the resumed device", || action(&running) == PauseAction::Pause);
+    set(&two, true);
+    wait_for("the paused device", || action(&running) == PauseAction::None);
+    assert_eq!(command(&running, Command::Resume), Ok(()));
+    assert_eq!(paused(), (true, true));
+
+    // The same while the application does not run.
+    set(&two, false);
+    wait_for("the resumed device", || action(&running) == PauseAction::Pause);
+    assert_eq!(command(&running, Command::Pause), Ok(()));
+    running.ctl.send(Ctl::Quit).unwrap();
+    set(&two, false);
+    let running = watch_with(&one, local());
+    running.wait_conn(ConnState::Connected);
+    assert_eq!(action(&running), PauseAction::Pause);
+}
+
+#[test]
+fn a_pause_that_cannot_be_remembered_does_not_happen() {
+    let (one, two) = Syncthing::pair();
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let failed = command(&running, Command::Pause).unwrap_err();
+    assert_eq!(failed.what, Msg::LocalFile);
+    let devices = one.client().config().unwrap().devices;
+    assert!(devices.iter().any(|it| it.device_id == two.id() && !it.paused));
+}
+
+#[test]
+fn a_new_folder_is_known_when_the_reply_comes() {
+    let one = Syncthing::start();
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let path = one.folder_path().to_str().unwrap().to_owned();
+    let add = Command::AddFolder { label: "New".into(), path };
+    assert_eq!(command(&running, add), Ok(()));
+    let labels: Vec<String> =
+        running.shared.state().folders.values().map(|it| it.label.clone()).collect();
+    assert!(labels.contains(&"New".to_owned()), "{labels:?}");
+}
+
+/// The other device accepts a folder after the application was started, and goes away.
+#[test]
+fn an_answer_of_the_other_device_arrives_as_an_event() {
+    let (one, mut two) = Syncthing::pair();
+    let id = two.id();
+    two.request("DELETE", "/rest/config/folders/f", json!(null));
+    // Without its index the folder looks like one that was never accepted.
+    for devices in [json!([]), json!([{ "deviceID": id }])] {
+        one.request("PATCH", "/rest/config/folders/f", json!({ "devices": devices }));
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let cell = || {
+        let state = running.shared.state();
+        let folder = state.folders.get_key_value("f").unwrap();
+        let cell = state.cell(folder, state.devices.get_key_value(&id).unwrap());
+        (cell.state, cell.dim)
+    };
+    wait_for("an open question", || cell() == (CellState::Waiting, false));
+    two.write("theirs.txt", "text");
+    two.add_folder(&[&one.id()]);
+    wait_for("the answer", || cell() == (CellState::Shared, false));
+    two.stop();
+    wait_for("the end of the connection", || cell() == (CellState::Shared, true));
 }
 
 #[test]
@@ -119,7 +218,7 @@ fn browsing_a_paused_folder_fails_without_breaking_the_connection() {
     syncthing.add_folder(&[]);
     syncthing.request("PATCH", "/rest/config/folders/f", json!({ "paused": true }));
     let running = watch(&syncthing);
-    running.wait_conn(Conn::Connected);
+    running.wait_conn(ConnState::Connected);
     running.wait_folder(FolderState::Paused);
     let client: Client = running.shared.client().unwrap();
     assert!(!client.browse("f", "").unwrap_err().is_disconnect());

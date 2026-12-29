@@ -1,0 +1,337 @@
+import { Icons, Input, Theme } from "theme.slint";
+
+export component Icon inherits Image {
+    in property <length> size: 18px;
+    width: root.size;
+    height: root.size;
+    colorize: Theme.ink;
+    accessible-role: none;
+}
+
+// A part of an element that has a label of its own.
+export component Label inherits Text {
+    color: Theme.ink;
+    overflow: elide;
+    vertical-alignment: center;
+    accessible-role: none;
+    // Without this the text would be found as a second element with the same label.
+    accessible-label: "";
+}
+
+// A text that stands alone.
+export component Paragraph inherits Text {
+    color: Theme.sub;
+    font-size: 13px;
+    wrap: word-wrap;
+}
+
+export component FocusFrame inherits Rectangle {
+    in property <bool> active;
+    border-width: 2px;
+    border-radius: 8px;
+    border-color: root.active && Input.keyboard ? Theme.blue : transparent;
+}
+
+export component Line inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// What all buttons share: the mouse, the keyboard and assistive technology.
+export component Pressable inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    out property <bool> has-hover: touch.has-hover && root.enabled;
+    out property <bool> has-focus: scope.has-focus;
+    callback clicked();
+
+    public function take-focus() {
+        scope.focus();
+    }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: scope;
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { Input.focused(reason); }
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        touch := TouchArea {
+            enabled: root.enabled;
+            clicked => {
+                Input.keyboard = false;
+                root.clicked();
+            }
+        }
+    }
+}
+
+export component Btn inherits Pressable {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> primary;
+    private property <color> ink: root.primary ? white : Theme.ink;
+
+    label: root.text;
+    height: Theme.compact ? 35px : 37px;
+    min-width: content.min-width;
+    horizontal-stretch: 0;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.primary ? Theme.strong : root.has-hover ? Theme.mark : Theme.edge;
+    background: root.primary ? (root.has-hover ? Theme.strong.brighter(12%) : Theme.strong)
+        : root.has-hover ? Theme.hover : Theme.base;
+    opacity: root.enabled ? 1 : 0.5;
+
+    content := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 7px;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 17px;
+                source: root.icon;
+                colorize: root.ink;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.ink;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+    FocusFrame {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 11px;
+        active: root.has-focus;
+    }
+}
+
+export component IconBtn inherits Pressable {
+    in property <image> icon;
+    in property <length> icon-size: 20px;
+    in property <color> icon-color: Theme.ink;
+    width: 35px;
+    height: 35px;
+    border-radius: 8px;
+    background: root.has-hover ? Theme.hover : transparent;
+    Icon {
+        size: root.icon-size;
+        source: root.icon;
+        colorize: root.icon-color;
+    }
+    FocusFrame {
+        border-radius: root.border-radius;
+        active: root.has-focus;
+    }
+}
+
+// Blue text that leads somewhere.
+export component Link inherits Pressable {
+    in property <string> text;
+    in property <image> icon: Icons.right;
+    label: root.text;
+    height: 28px;
+    min-width: content.min-width;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.has-hover ? Theme.hover : transparent;
+    content := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 5px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 16px;
+                source: root.icon;
+                colorize: Theme.blue;
+            }
+        }
+        Label {
+            text: root.text;
+            color: Theme.blue;
+            font-weight: 600;
+            overflow: clip;
+        }
+    }
+    FocusFrame {
+        border-radius: root.border-radius;
+        active: root.has-focus;
+    }
+}
+
+// A full-width entry of a list that opens something. The content comes from the caller.
+export component RowBtn inherits Pressable {
+    background: root.has-hover ? Theme.soft : transparent;
+    border-radius: 7px;
+    @children
+    FocusFrame { active: root.has-focus; }
+}
+
+export component TabBtn inherits Pressable {
+    in property <string> text;
+    in property <bool> current;
+    label: root.text;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    min-width: content.min-width;
+    horizontal-stretch: 0;
+    content := HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        Label {
+            text: root.text;
+            font-size: Theme.narrow ? 14px : 15px;
+            font-weight: 600;
+            overflow: clip;
+            color: root.current ? Theme.blue : root.has-hover ? Theme.ink : Theme.sub;
+        }
+    }
+    if root.current: Rectangle {
+        y: parent.height - 3px;
+        height: 3px;
+        border-radius: 1.5px;
+        background: Theme.blue;
+    }
+    FocusFrame {
+        y: 8px;
+        height: parent.height - 16px;
+        active: root.has-focus;
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> checked;
+    callback toggled(bool);
+
+    public function take-focus() {
+        scope.focus();
+    }
+
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.toggle(); }
+    forward-focus: scope;
+    height: 48px;
+    border-radius: 7px;
+
+    function toggle() {
+        if root.enabled {
+            root.toggled(!root.checked);
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-gained(reason) => { Input.focused(reason); }
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea {
+            clicked => {
+                Input.keyboard = false;
+                root.toggle();
+            }
+        }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            Label {
+                text: root.text;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 38px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: root.checked ? Theme.strong : Theme.mark;
+                    opacity: root.enabled ? 1 : 0.5;
+                    Rectangle {
+                        x: root.checked ? 19px : 3px;
+                        width: 16px;
+                        height: 16px;
+                        border-radius: 8px;
+                        background: white;
+                    }
+                }
+            }
+        }
+    }
+    FocusFrame { active: scope.has-focus; }
+}
+
+export component Meter inherits Rectangle {
+    in property <int> percent;
+    height: 6px;
+    border-radius: 3px;
+    background: #a4bdec.with-alpha(38%);
+    Rectangle {
+        x: 0;
+        width: parent.width * root.percent / 100;
+        border-radius: 3px;
+        background: Theme.meter;
+    }
+}
+
+// A device with a dot that tells whether it is connected.
+export component DeviceIcon inherits Rectangle {
+    in property <bool> online;
+    in property <color> icon-color: Theme.sub;
+    in property <color> behind: Theme.soft;
+    in property <length> size: 21px;
+    in property <image> icon: Icons.pc;
+    in property <bool> has-dot: true;
+    width: root.size;
+    height: root.size;
+    Icon {
+        size: root.size;
+        source: root.icon;
+        colorize: root.icon-color;
+    }
+    if root.has-dot: Rectangle {
+        x: root.width - 7px;
+        y: root.height - 9px;
+        width: 11px;
+        height: 11px;
+        border-radius: 5.5px;
+        background: root.behind;
+        Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            background: root.online ? Theme.dot : Theme.mark;
+        }
+    }
+}

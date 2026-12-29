@@ -1,0 +1,177 @@
+import { ListView } from "std-widgets.slint";
+import { DeviceRow } from "types.slint";
+import { Icons, Input, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { DeviceIcon, FocusFrame, Icon, Label, Line } from "controls.slint";
+
+component DeviceItem inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <string> state;
+    in property <color> state-color;
+    in property <string> state-detail;
+    in property <string> end;
+    in property <bool> own;
+    in property <bool> online;
+    in property <bool> current;
+    in property <int> index;
+    callback opened();
+
+    height: Theme.compact ? 58px : 67px;
+    background: touch.has-hover ? Theme.soft : transparent;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-description: root.own ? root.detail
+        : root.state + (root.state-detail != "" ? ", " + root.state-detail : "") + ", " + root.end;
+    accessible-item-index: root.index;
+    accessible-action-default => { root.opened(); }
+    touch := TouchArea {
+        clicked => { root.opened(); }
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 13px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                border-radius: 10px;
+                background: Theme.soft;
+                DeviceIcon {
+                    size: 23px;
+                    icon: root.own ? Icons.laptop : Icons.pc;
+                    icon-color: Theme.blue;
+                    has-dot: !root.own;
+                    online: root.online;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 5;
+            preferred-width: 0px;
+            Label {
+                text: root.name;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            Label {
+                text: root.detail;
+                font-size: 13px;
+                color: Theme.sub;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 4;
+            preferred-width: 0px;
+            Label {
+                text: root.state;
+                color: root.state-color;
+            }
+            if root.state-detail != "": Label {
+                text: root.state-detail;
+                font-size: 13px;
+                color: Theme.sub;
+            }
+        }
+        Label {
+            width: 110px;
+            text: root.end;
+            horizontal-alignment: right;
+            color: root.own ? Theme.ink : Theme.sub;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.right; }
+        }
+    }
+    FocusFrame { active: root.current; }
+}
+
+// All other devices, then this computer.
+export component DeviceList inherits Rectangle {
+    in property <[DeviceRow]> devices;
+    in property <string> own-name;
+    private property <int> row-now;
+    callback open-device(int);
+    callback open-own();
+
+    private property <int> at: min(root.row-now, root.devices.length);
+
+    function go-to(row: int) {
+        root.row-now = clamp(row, 0, root.devices.length);
+        list.ensure-row-visible(root.row-now, ScrollBehavior.instant);
+    }
+
+    function open(row: int) {
+        root.row-now = row;
+        if row == root.devices.length {
+            root.open-own();
+        } else {
+            root.open-device(row);
+        }
+    }
+
+    scope := FocusScope {
+        accessible-role: AccessibleRole.list;
+        accessible-label: @tr("Devices");
+        accessible-orientation: Orientation.vertical;
+        accessible-item-count: root.devices.length + 1;
+        accessible-delegate-focus: root.at;
+        focus-gained(reason) => { Input.focused(reason); }
+        key-pressed(event) => {
+            Input.keyboard = true;
+            if event.text == Key.UpArrow {
+                root.go-to(root.at - 1);
+            } else if event.text == Key.DownArrow {
+                root.go-to(root.at + 1);
+            } else if event.text == Key.Home {
+                root.go-to(0);
+            } else if event.text == Key.End {
+                root.go-to(root.devices.length);
+            } else if event.text == Key.Return || event.text == Key.Space {
+                root.open(root.at);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+        list := ListView {
+            accessible-role: none;
+            for index in root.devices.length + 1: Rectangle {
+                private property <bool> own: index == root.devices.length;
+                private property <DeviceRow> device: root.devices[index];
+                width: list.visible-width;
+                height: item.height;
+                item := DeviceItem {
+                    index: index;
+                    current: scope.has-focus && root.at == index;
+                    own: parent.own;
+                    name: parent.own ? root.own-name : parent.device.name;
+                    detail: parent.own ? @tr("This computer")
+                        : parent.device.introduced-by != "" ? @tr("Added by {}", parent.device.introduced-by)
+                        : parent.device.short-id;
+                    state: parent.own ? "" : Strings.device-state(parent.device);
+                    state-color: !parent.device.connected || parent.device.paused ? Theme.sub
+                        : parent.device.percent < 100 ? Theme.blue : Theme.green;
+                    state-detail: parent.own ? "" : Strings.device-detail(parent.device);
+                    end: parent.own ? @tr("Show ID") : Strings.folder-count(parent.device.folders);
+                    online: parent.device.connected && !parent.device.paused;
+                    opened => {
+                        Input.keyboard = false;
+                        scope.focus();
+                        root.open(index);
+                    }
+                }
+                if !self.own: Line {
+                    y: parent.height - 1px;
+                }
+            }
+        }
+    }
+}

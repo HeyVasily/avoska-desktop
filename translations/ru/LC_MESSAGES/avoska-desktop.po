@@ -1,0 +1,709 @@
+# Russian texts of Avoska Desktop.
+msgid ""
+msgstr ""
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<10 || n%100>=20) ? 1 : 2);\n"
+
+#: ui/app.slint ui/tray.slint
+msgid "Resume syncing"
+msgstr "Продолжить синхронизацию"
+
+#: ui/app.slint ui/tray.slint
+msgid "Pause syncing"
+msgstr "Приостановить синхронизацию"
+
+#: ui/app.slint
+msgid "{0} to {1}, {2} left"
+msgstr "{0} на {1}, осталось {2}"
+
+#: ui/app.slint
+msgid "Receiving {0}, {1} left"
+msgstr "Получение: {0}, осталось {1}"
+
+#: ui/app.slint
+msgid "Receiving {}"
+msgstr "Получение: {}"
+
+#: ui/app.slint
+msgid "· {} left"
+msgstr "· осталось {}"
+
+#: ui/app.slint
+msgid "Details"
+msgstr "Подробнее"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Folders"
+msgstr "Папки"
+
+#: ui/app.slint
+msgid "Add folder"
+msgstr "Добавить папку"
+
+#: ui/app.slint
+msgid "Files between your devices"
+msgstr "Файлы между устройствами"
+
+#: ui/app.slint
+msgid "No account and no cloud. The files are only on your devices. To sync, both devices have to be online at the same time."
+msgstr "Без аккаунта и облака. Файлы хранятся только на устройствах. Для обмена оба устройства должны быть в сети одновременно."
+
+#: ui/app.slint ui/lists.slint
+msgid "Devices"
+msgstr "Устройства"
+
+#: ui/app.slint
+msgid "Retry"
+msgstr "Повторить"
+
+#: ui/app.slint
+msgid "This computer: {}"
+msgstr "Этот компьютер: {}"
+
+#: ui/app.slint
+msgid "{}/s"
+msgstr "{}/с"
+
+#: ui/app.slint
+msgid "{0} of {1} online"
+msgstr "В сети {0} из {1}"
+
+#: ui/app.slint
+msgid "Avoska"
+msgstr "Авоська"
+
+#: ui/app.slint ui/dialogs.slint
+msgid "Settings"
+msgstr "Настройки"
+
+#: ui/matrix.slint ui/dialogs.slint
+msgid "Selection not applied"
+msgstr "Выбор не применён"
+
+#: ui/matrix.slint ui/strings.slint
+msgid "Encrypted data"
+msgstr "Зашифрованные данные"
+
+#: ui/matrix.slint
+msgid "{0}, {1}"
+msgstr "{0}, {1}"
+
+#: ui/matrix.slint
+msgid "Folders and devices"
+msgstr "Папки и устройства"
+
+#: ui/matrix.slint
+msgid "Folder"
+msgstr "Папка"
+
+#: ui/matrix.slint
+msgid "State"
+msgstr "Состояние"
+
+#: ui/lists.slint
+msgid "This computer"
+msgstr "Этот компьютер"
+
+#: ui/lists.slint
+msgid "Added by {}"
+msgstr "Добавлено через «{}»"
+
+#: ui/lists.slint
+msgid "Show ID"
+msgstr "Показать код"
+
+#: ui/dialogs.slint
+msgid "Device ID"
+msgstr "Код устройства"
+
+#: ui/dialogs.slint
+msgid "Copy"
+msgstr "Скопировать"
+
+#: ui/dialogs.slint
+msgid "Copy device ID"
+msgstr "Скопировать код устройства"
+
+#: ui/dialogs.slint
+msgid "Mode on this computer"
+msgstr "Режим на этом компьютере"
+
+#: ui/dialogs.slint
+msgid "Choose files"
+msgstr "Выбрать файлы"
+
+#: ui/dialogs.slint
+msgid "Shared with"
+msgstr "Доступ к папке"
+
+#: ui/dialogs.slint
+msgid "There are no other devices."
+msgstr "Других устройств пока нет."
+
+#: ui/dialogs.slint
+msgid "This device was added by {}."
+msgstr "Это устройство добавлено через «{}»."
+
+#: ui/dialogs.slint
+msgid "Files are synced when both devices are online at the same time."
+msgstr "Файлы обновятся, когда оба устройства будут в сети одновременно."
+
+#: ui/dialogs.slint
+msgid "There are no folders on this computer yet."
+msgstr "На этом компьютере пока нет папок."
+
+#: ui/dialogs.slint
+msgid "Uncheck an item to stop syncing it here. The copy on this computer stays and keeps taking up space. Nothing is removed from other devices."
+msgstr "Снимите отметку, чтобы остановить обмен здесь. Местная копия останется на диске и продолжит занимать место. Файлы на других устройствах сохранятся."
+
+#: ui/dialogs.slint
+msgid "If a file was deleted on another device meanwhile, checking it again brings it back, maybe as a conflict copy."
+msgstr "Если за это время файл удалят на другом устройстве, повторный выбор вернёт его, возможно, как конфликтную копию."
+
+#: ui/dialogs.slint
+msgid "Name of the folder"
+msgstr "Название папки"
+
+#: ui/dialogs.slint
+msgid "The name of the directory"
+msgstr "Имя каталога"
+
+#: ui/dialogs.slint
+msgid "Next, choose the directory. It is on this computer only until it is shared with a device."
+msgstr "На следующем шаге выберите каталог. Папка будет только на этом компьютере, пока вы не поделитесь ею с устройством."
+
+#: ui/dialogs.slint
+msgid "Enter this ID on another device to connect it with this computer."
+msgstr "Введите этот код на другом устройстве, чтобы подключить его к этому компьютеру."
+
+#: ui/dialogs.slint
+msgid "Start in the tray when I log in"
+msgstr "Запускать в трее при входе в систему"
+
+#: ui/dialogs.slint
+msgid "About"
+msgstr "О программе"
+
+#: ui/dialogs.slint
+msgid "Avoska Desktop {}"
+msgstr "Avoska Desktop {}"
+
+#: ui/dialogs.slint
+msgid "Desktop client for Syncthing, licensed under MPL-2.0."
+msgstr "Клиент Syncthing для компьютера, лицензия MPL-2.0."
+
+#: ui/dialogs.slint
+msgid "Syncthing: not connected"
+msgstr "Syncthing: нет соединения"
+
+#: ui/dialogs.slint
+msgid "Syncthing {}"
+msgstr "Syncthing {}"
+
+#: ui/dialogs.slint
+msgid "Dismiss"
+msgstr "Скрыть"
+
+#: ui/dialogs.slint
+msgid "Add a folder"
+msgstr "Добавить папку"
+
+#: ui/dialogs.slint
+msgid "Refresh"
+msgstr "Обновить"
+
+#: ui/dialogs.slint
+msgid "Refresh the files"
+msgstr "Обновить список файлов"
+
+#: ui/dialogs.slint
+msgid "Close"
+msgstr "Закрыть"
+
+#: ui/dialogs.slint
+msgid "Discard"
+msgstr "Отменить изменения"
+
+#: ui/dialogs.slint
+msgid "Apply"
+msgstr "Применить"
+
+#: ui/dialogs.slint
+msgid "Cancel"
+msgstr "Отмена"
+
+#: ui/dialogs.slint
+msgid "Choose directory…"
+msgstr "Выбрать каталог…"
+
+#: ui/dialogs.slint
+msgid "Done"
+msgstr "Готово"
+
+#: ui/tree.slint
+msgid "Level {}"
+msgstr "Уровень {}"
+
+#: ui/tree.slint
+msgid "partly selected"
+msgstr "выбрано частично"
+
+#: ui/tree.slint
+msgid "Files"
+msgstr "Файлы"
+
+#: ui/tray.slint
+msgid "Open"
+msgstr "Открыть"
+
+#: ui/tray.slint
+msgid "Quit"
+msgstr "Выйти"
+
+#: ui/strings.slint
+msgid "{} B"
+msgstr "{} Б"
+
+#: ui/strings.slint
+msgid "{} KB"
+msgstr "{} КБ"
+
+#: ui/strings.slint
+msgid "{} MB"
+msgstr "{} МБ"
+
+#: ui/strings.slint
+msgid "{} GB"
+msgstr "{} ГБ"
+
+#: ui/strings.slint
+msgid "{} TB"
+msgstr "{} ТБ"
+
+#: ui/strings.slint
+msgid "{}%"
+msgstr "{} %"
+
+#: ui/strings.slint
+msgid "{0}-{1}-{2}, {3}"
+msgstr "{2}.{1}.{0}, {3}"
+
+#: ui/strings.slint
+msgid "Send and receive"
+msgstr "Отправлять и получать"
+
+#: ui/strings.slint
+msgid "Send only"
+msgstr "Только отправлять"
+
+#: ui/strings.slint
+msgid "Receive only"
+msgstr "Только получать"
+
+#: ui/strings.slint
+msgid "{n} item could not be synced"
+msgid_plural "{n} items could not be synced"
+msgstr[0] "Не удалось синхронизировать {n} объект"
+msgstr[1] "Не удалось синхронизировать {n} объекта"
+msgstr[2] "Не удалось синхронизировать {n} объектов"
+
+#: ui/strings.slint
+msgid "Starting"
+msgstr "Запускается"
+
+#: ui/strings.slint
+msgid "Problem"
+msgstr "Ошибка"
+
+#: ui/strings.slint
+msgid "Paused"
+msgstr "На паузе"
+
+#: ui/strings.slint
+msgid "Syncing {}"
+msgstr "Передача {}"
+
+#: ui/strings.slint
+msgid "Scanning"
+msgstr "Проверка"
+
+#: ui/strings.slint
+msgid "Waiting for {}"
+msgstr "Ждём {}"
+
+#: ui/strings.slint
+msgid "Out of date"
+msgstr "Не обновлено"
+
+#: ui/strings.slint
+msgid "Differs from others"
+msgstr "Отличается от других"
+
+#: ui/strings.slint
+msgid "Waiting for an answer"
+msgstr "Ждём ответа"
+
+#: ui/strings.slint
+msgid "Only here"
+msgstr "Только здесь"
+
+#: ui/strings.slint
+msgid "Up to date"
+msgstr "Обновлено"
+
+#: ui/strings.slint
+msgid "{n} file"
+msgid_plural "{n} files"
+msgstr[0] "{n} файл"
+msgstr[1] "{n} файла"
+msgstr[2] "{n} файлов"
+
+#: ui/strings.slint
+msgid "encrypted data"
+msgstr "зашифрованные данные"
+
+#: ui/strings.slint
+msgid "selection not applied"
+msgstr "выбор не применён"
+
+#: ui/strings.slint
+msgid "Not shared"
+msgstr "Нет доступа"
+
+#: ui/strings.slint
+msgid "Offered by this device"
+msgstr "Это устройство предлагает папку"
+
+#: ui/strings.slint
+msgid "Paused on that device"
+msgstr "На паузе на том устройстве"
+
+#: ui/strings.slint
+msgid "Will be offered when both are online"
+msgstr "Предложение появится, когда оба будут в сети"
+
+#: ui/strings.slint
+msgid "Shared"
+msgstr "Есть доступ"
+
+#: ui/strings.slint
+msgid "{0}, {1} left"
+msgstr "{0}, осталось {1}"
+
+#: ui/strings.slint
+msgid "device paused"
+msgstr "устройство на паузе"
+
+#: ui/strings.slint
+msgid "offline"
+msgstr "не в сети"
+
+#: ui/strings.slint
+msgid "encrypted there"
+msgstr "там зашифровано"
+
+#: ui/strings.slint
+msgid "added by {}"
+msgstr "добавлено через «{}»"
+
+#: ui/strings.slint
+msgid "Offline"
+msgstr "Не в сети"
+
+#: ui/strings.slint
+msgid "Online"
+msgstr "В сети"
+
+#: ui/strings.slint
+msgid "Not connected yet"
+msgstr "Ещё не подключалось"
+
+#: ui/strings.slint
+msgid "Last seen {}"
+msgstr "Было в сети {}"
+
+#: ui/strings.slint
+msgid "No shared folders"
+msgstr "Нет общих папок"
+
+#: ui/strings.slint
+msgid "{n} folder"
+msgid_plural "{n} folders"
+msgstr[0] "{n} папка"
+msgstr[1] "{n} папки"
+msgstr[2] "{n} папок"
+
+#: ui/strings.slint
+msgid "Everything is up to date"
+msgstr "Всё синхронизировано"
+
+#: ui/strings.slint
+msgid "Syncing"
+msgstr "Идёт синхронизация"
+
+#: ui/strings.slint
+msgid "Checking the folders"
+msgstr "Проверка папок"
+
+#: ui/strings.slint
+msgid "{} is offline"
+msgstr "{} не в сети"
+
+#: ui/strings.slint
+msgid "Not everything is up to date"
+msgstr "Обновлено не всё"
+
+#: ui/strings.slint
+msgid "Syncing is paused"
+msgstr "Синхронизация на паузе"
+
+#: ui/strings.slint
+msgid "Problem with {}"
+msgstr "Ошибка в папке «{}»"
+
+#: ui/strings.slint
+msgid "Nothing is shared yet"
+msgstr "Общих папок пока нет"
+
+#: ui/strings.slint
+msgid "No other devices"
+msgstr "Нет других устройств"
+
+#: ui/strings.slint
+msgid "All folders are paused"
+msgstr "Все папки на паузе"
+
+#: ui/strings.slint
+msgid "No other device is online now."
+msgstr "Других устройств сейчас нет в сети."
+
+#: ui/strings.slint
+msgid "The connected devices have the latest files."
+msgstr "На подключённых устройствах последние версии файлов."
+
+#: ui/strings.slint
+msgid "Syncthing is looking for changes."
+msgstr "Syncthing ищет изменения."
+
+#: ui/strings.slint
+msgid "Both devices have to be online to sync {}."
+msgstr "Чтобы обновить «{}», оба устройства должны быть в сети."
+
+#: ui/strings.slint
+msgid "The other devices have changes that are not in {}."
+msgstr "На других устройствах есть изменения, которых нет в папке «{}»."
+
+#: ui/strings.slint
+msgid "New changes are not transferred."
+msgstr "Новые изменения пока не передаются."
+
+#: ui/strings.slint
+msgid "It was paused in Syncthing. Resume it there."
+msgstr "Пауза включена в Syncthing. Снять её можно там же."
+
+#: ui/strings.slint
+msgid "The other devices have not accepted the folders yet."
+msgstr "Другие устройства ещё не приняли папки."
+
+#: ui/strings.slint
+msgid "The folders are only on this computer."
+msgstr "Папки есть только на этом компьютере."
+
+#: ui/strings.slint
+msgid "They were paused in Syncthing. Resume them there."
+msgstr "Пауза включена в Syncthing. Снять её можно там же."
+
+#: ui/strings.slint
+msgid "Add a device in Syncthing to sync with it."
+msgstr "Для обмена файлами добавьте устройство в Syncthing."
+
+#: ui/strings.slint
+msgid "Connecting to Syncthing"
+msgstr "Подключение к Syncthing"
+
+#: ui/strings.slint
+msgid "Syncthing was not found"
+msgstr "Syncthing не найден"
+
+#: ui/strings.slint
+msgid "Syncthing is not running"
+msgstr "Syncthing не запущен"
+
+#: ui/strings.slint
+msgid "Syncthing refused the API key"
+msgstr "Syncthing не принял ключ API"
+
+#: ui/strings.slint
+msgid "This Syncthing cannot be used"
+msgstr "Этот Syncthing не подходит"
+
+#: ui/strings.slint
+msgid "Connected"
+msgstr "Соединение установлено"
+
+#: ui/strings.slint
+msgid "Waiting for other devices"
+msgstr "Ждём другие устройства"
+
+#: ui/strings.slint
+msgid "A folder has a problem"
+msgstr "Ошибка в одной из папок"
+
+#: ui/strings.slint
+msgid "Syncthing is not reachable"
+msgstr "Нет связи с Syncthing"
+
+#: ui/strings.slint
+msgid "Folder to sync"
+msgstr "Папка для синхронизации"
+
+#: ui/strings.slint
+msgid "could not be loaded, open again to retry"
+msgstr "не удалось загрузить, откройте ещё раз"
+
+#: ui/strings.slint
+msgid "this name cannot be used in an ignore rule"
+msgstr "это имя нельзя записать в правило исключения"
+
+#: ui/strings.slint
+msgid "not on other devices"
+msgstr "нет на других устройствах"
+
+#: ui/strings.slint
+msgid "The checkboxes cannot be used. {}"
+msgstr "Отметки недоступны. {}"
+
+#: ui/strings.slint
+msgid "Syncthing is not connected."
+msgstr "Нет соединения с Syncthing."
+
+#: ui/strings.slint
+msgid "Syncthing does not answer: {}"
+msgstr "Syncthing не отвечает: {}"
+
+#: ui/strings.slint
+msgid "The port is used by another program."
+msgstr "Порт занят другой программой."
+
+#: ui/strings.slint
+msgid "The key in Syncthing's configuration is not the one it uses."
+msgstr "Ключ в настройках Syncthing отличается от того, который он использует."
+
+#: ui/strings.slint
+msgid "Syncthing answered: {}"
+msgstr "Ответ Syncthing: {}"
+
+#: ui/strings.slint
+msgid "Unexpected answer from Syncthing: {}"
+msgstr "Неожиданный ответ Syncthing: {}"
+
+#: ui/strings.slint
+msgid "There is no Syncthing configuration in: {}"
+msgstr "Настройки Syncthing не найдены в: {}"
+
+#: ui/strings.slint
+msgid "Syncthing's configuration cannot be read: {}"
+msgstr "Не удалось прочитать настройки Syncthing: {}"
+
+#: ui/strings.slint
+msgid "The web interface of Syncthing is switched off."
+msgstr "Веб-интерфейс Syncthing выключен."
+
+#: ui/strings.slint
+msgid "The web interface of Syncthing uses HTTPS, which is not supported."
+msgstr "Веб-интерфейс Syncthing работает по HTTPS, это не поддерживается."
+
+#: ui/strings.slint
+msgid "The web interface of Syncthing is not at a port of this computer."
+msgstr "Веб-интерфейс Syncthing доступен не через порт этого компьютера."
+
+#: ui/strings.slint
+msgid "Syncthing's configuration has no API key."
+msgstr "В настройках Syncthing нет ключа API."
+
+#: ui/strings.slint
+msgid "Syncthing {} is too old. Version 1.20 or newer is needed."
+msgstr "Syncthing {} устарел. Нужна версия 1.20 или новее."
+
+#: ui/strings.slint
+msgid "This folder is paused."
+msgstr "Папка на паузе."
+
+#: ui/strings.slint
+msgid "Syncthing does not have this folder any more."
+msgstr "Этой папки больше нет в Syncthing."
+
+#: ui/strings.slint
+msgid "Syncthing does not have this device any more."
+msgstr "Этого устройства больше нет в Syncthing."
+
+#: ui/strings.slint
+msgid "This folder holds encrypted data, and Syncthing ignores nothing in it."
+msgstr "В этой папке зашифрованные данные, исключения в ней не действуют."
+
+#: ui/strings.slint
+msgid "The ignore file of this folder has an error: {}"
+msgstr "Ошибка в файле исключений этой папки: {}"
+
+#: ui/strings.slint
+msgid "The block of this application in the ignore file was edited by hand. Remove the block to use the checkboxes again."
+msgstr "Блок Авоськи в файле исключений изменён вручную. Удалите этот блок, чтобы снова пользоваться отметками."
+
+#: ui/strings.slint
+msgid "The folder or its marker was not found on this computer, so its ignore file is not known."
+msgstr "Папка или её метка не найдена на этом компьютере, поэтому файл исключений прочитать нельзя."
+
+#: ui/strings.slint
+msgid "The folder has an ignore file that Syncthing cannot read."
+msgstr "Syncthing не может прочитать файл исключений этой папки."
+
+#: ui/strings.slint
+msgid "The selection was changed somewhere else and has been loaded again."
+msgstr "Выбор изменили в другом месте, он загружен заново."
+
+#: ui/strings.slint
+msgid "Syncthing did not confirm the selection, or the ignore file was changed at the same time. Check the ignore file."
+msgstr "Syncthing не подтвердил выбор, или файл исключений изменился в тот же момент. Проверьте этот файл."
+
+#: ui/strings.slint
+msgid "Syncthing did not accept the selection, nothing was changed: {}"
+msgstr "Syncthing не принял выбор, ничего не изменилось: {}"
+
+#: ui/strings.slint
+msgid "Syncthing did not accept the selection: {}. Check the ignore file."
+msgstr "Syncthing не принял выбор: {}. Проверьте файл исключений."
+
+#: ui/strings.slint
+msgid "The path of this folder is not valid Unicode text."
+msgstr "Путь к этой папке записан не в Юникоде."
+
+#: ui/strings.slint
+msgid "This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first."
+msgstr "В этой папке есть исключения, добавленные после отметок, поэтому отметки важнее их. «Применить» поставит ваши исключения первыми."
+
+#: ui/strings.slint
+msgid "This folder has its own ignore patterns; they take precedence over the checkboxes."
+msgstr "У этой папки есть свои исключения, они важнее отметок."
+
+#: ui/strings.slint
+msgid "Loading…"
+msgstr "Загрузка…"
+
+#: ui/strings.slint
+msgid "The content could not be loaded."
+msgstr "Не удалось загрузить содержимое."
+
+#: ui/strings.slint
+msgid "This folder is empty."
+msgstr "Папка пуста."
+
+#: ui/strings.slint
+msgid "This folder is paused. The selection is saved and is used when the folder is resumed."
+msgstr "Папка на паузе. Выбор сохранён и подействует, когда пауза закончится."
+
+#: ui/strings.slint
+msgid "The settings of this application cannot be saved: {}"
+msgstr "Не удалось сохранить настройки Авоськи: {}"

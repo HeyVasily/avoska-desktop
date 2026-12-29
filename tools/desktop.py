@@ -58,7 +58,10 @@ class App:
 
     def __init__(self, binary, home, output, name, env, args=(), more_env=None, instance="e2e"):
         self.log = Path(output) / f"{name}.log"
-        self.env = {**env, "AVOSKA_STATE_LOG": "1", "RUST_BACKTRACE": "1", **(more_env or {})}
+        # The labels that the checks look for must not depend on the language of the machine. None
+        # removes a variable.
+        given = {**env, "AVOSKA_STATE_LOG": "1", "RUST_BACKTRACE": "1", "AVOSKA_LANGUAGE": "en", **(more_env or {})}
+        self.env = {name: value for name, value in given.items() if value is not None}
         self.options = ["--syncthing-home", str(home), "--instance", instance]
         self.binary = str(binary)
         with open(self.log, "wb") as log:
@@ -222,8 +225,8 @@ class Desktop:
         else:
             import ctypes
             codes = {"ctrl": 0x11, "shift": 0x10, "Tab": 0x09, "Down": 0x28, "Up": 0x26, "Right": 0x27, "Left": 0x25,
-                     "space": 0x20, "Return": 0x0D, "Caps_Lock": 0x14}
-            extended = {"Down", "Up", "Right", "Left"}
+                     "space": 0x20, "Return": 0x0D, "Caps_Lock": 0x14, "Escape": 0x1B, "Home": 0x24, "End": 0x23}
+            extended = {"Down", "Up", "Right", "Left", "Home", "End"}
             keys = [*modifiers, name]
             for up in (0, 2):
                 for key in reversed(keys) if up else keys:
@@ -336,7 +339,7 @@ def macos_key(modifiers, name):
     if not Quartz.CGPreflightPostEventAccess():
         raise Blocked("macOS does not allow this process to send keys")
     codes = {"a": 0, "c": 8, "v": 9, "Tab": 48, "space": 49, "Return": 36, "Left": 123, "Right": 124, "Down": 125,
-             "Up": 126}
+             "Up": 126, "Escape": 53, "Home": 115, "End": 119}
     masks = {"ctrl": (55, Quartz.kCGEventFlagMaskCommand), "shift": (56, Quartz.kCGEventFlagMaskShift)}
 
     def post(code, down, flags, modifier=False):

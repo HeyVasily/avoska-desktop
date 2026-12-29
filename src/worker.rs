@@ -1,10 +1,12 @@
-//! Runs the requests of the user one after another, so that writes never overlap.
+//! Runs the requests of the user one after another. The application has two of these threads: one
+//! for the files, where a request can take long, and one for all the rest.
 
-use crate::client::{Client, Error};
+use crate::client::Client;
+use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
 use crate::state::Shared;
-use crate::types::{BrowseEntry, FolderConfig};
-use crate::{shell, statelog};
+use crate::types::{BrowseEntry, FolderConfig, Traffic};
+use crate::{edit, shell, statelog};
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -24,7 +26,11 @@ pub enum Command {
         baseline: Rules,
         rules: Rules,
     },
-    PauseAll(bool),
+    /// Pauses all other devices.
+    Pause,
+    /// Resumes those that `Pause` has paused.
+    Resume,
+    ReadTraffic,
     AddFolder {
         label: String,
         path: String,
@@ -42,7 +48,7 @@ pub enum Reply {
     Browsed {
         folder: String,
         request: u64,
-        entries: Result<Vec<BrowseEntry>, String>,
+        entries: Result<Vec<BrowseEntry>, Problem>,
     },
     Ignores {
         folder: String,
@@ -51,17 +57,17 @@ pub enum Reply {
     Applied {
         folder: String,
         selection: Selection,
-        error: Option<String>,
+        error: Option<Problem>,
     },
-    /// The outcome of a request without a place of its own in the window.
-    Done(Result<(), String>),
-    Autostart(Result<bool, String>),
+    /// The outcome of Pause or Resume. The state is up to date.
+    Paused(Result<(), Problem>),
+    FolderAdded(Result<(), Problem>),
+    Traffic(Traffic),
+    Autostart(Result<bool, Problem>),
 }
 
-pub const PAUSED: &str = "This folder is paused.";
-
 /// The saved selection of a folder.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Selection {
     pub rules: Rules,
     pub escape: char,
@@ -69,7 +75,7 @@ pub struct Selection {
     /// The user added patterns after the block, which wins over them until the next Apply.
     pub block_wins: bool,
     /// Why the selection cannot be changed.
-    pub locked: Option<String>,
+    pub locked: Option<Problem>,
 }
 
 pub fn run(
@@ -78,7 +84,7 @@ pub fn run(
     commands: Receiver<Command>,
     reply: impl Fn(Reply),
 ) {
-    let client = || shared.client().ok_or_else(|| "Syncthing is not connected".to_owned());
+    let client = || shared.client().ok_or_else(|| Problem::from(Msg::NotConnected));
     for command in commands {
         match command {
             Command::Browse { folder, prefix, request } => {
@@ -87,7 +93,7 @@ pub fn run(
                     browse(&client, &folder, &prefix).map_err(|error| {
                         // Syncthing calls a paused folder unknown.
                         let paused = folder_config(&client, &folder).is_ok_and(|it| it.paused);
-                        if paused { PAUSED.to_owned() } else { error }
+                        if paused { Msg::FolderPaused.into() } else { error }
                     })
                 });
                 statelog::log("browsed", || {
@@ -113,27 +119,47 @@ pub fn run(
                 let selection = load(&shared, &folder);
                 reply(Reply::Applied { folder, selection, error });
             }
-            Command::PauseAll(paused) => {
-                let done = client().and_then(|client| client.set_all_paused(paused).map_err(text));
-                reply(Reply::Done(done));
+            Command::Pause => {
+                let change = |client: &Client| edit::pause(&shared, client);
+                reply(Reply::Paused(client().and_then(|client| edited(&shared, &client, change))));
+            }
+            Command::Resume => {
+                let change = |client: &Client| edit::resume(&shared, client);
+                reply(Reply::Paused(client().and_then(|client| edited(&shared, &client, change))));
+            }
+            Command::ReadTraffic => {
+                if let Some(answer) = shared.client().and_then(|it| it.connections().ok()) {
+                    reply(Reply::Traffic(answer.total));
+                }
             }
             Command::AddFolder { label, path } => {
-                let id = new_folder_id();
-                let done =
-                    client().and_then(|client| client.add_folder(&id, &label, &path).map_err(text));
-                reply(Reply::Done(done));
+                let change = |client: &Client| edit::add_folder(client, &label, &path);
+                let done = client().and_then(|client| edited(&shared, &client, change));
+                reply(Reply::FolderAdded(done));
             }
-            Command::ReadAutostart => reply(Reply::Autostart(shell::autostart(app_name))),
+            Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
             Command::SetAutostart(on) => {
-                reply(Reply::Autostart(shell::set_autostart(app_name, on)))
+                reply(Reply::Autostart(system(shell::set_autostart(app_name, on))))
             }
             Command::Notify { title, text } => shell::notify(title, text),
         }
     }
 }
 
-fn text(error: Error) -> String {
-    error.to_string()
+fn system<T>(done: Result<T, String>) -> Result<T, Problem> {
+    done.map_err(|error| Problem::new(Msg::System, error))
+}
+
+/// Changes the configuration and loads it again, so that the reply finds the change in the state.
+fn edited(
+    shared: &Shared,
+    client: &Client,
+    change: impl FnOnce(&Client) -> Result<(), Problem>,
+) -> Result<(), Problem> {
+    let done = change(client);
+    // Also after a failure: a part of the change can be done.
+    let loaded = edit::load_config(shared, client);
+    done.and(loaded.map_err(Problem::from))
 }
 
 fn is_windows(shared: &Shared) -> bool {
@@ -141,22 +167,22 @@ fn is_windows(shared: &Shared) -> bool {
 }
 
 /// Directories first, then by name.
-pub fn browse(client: &Client, folder: &str, prefix: &str) -> Result<Vec<BrowseEntry>, String> {
-    let mut entries = client.browse(folder, prefix).map_err(text)?;
+pub fn browse(client: &Client, folder: &str, prefix: &str) -> Result<Vec<BrowseEntry>, Problem> {
+    let mut entries = client.browse(folder, prefix)?;
     entries.sort_by_cached_key(|entry| (!entry.is_dir, entry.name.to_lowercase()));
     Ok(entries)
 }
 
 fn load(shared: &Shared, folder: &str) -> Selection {
-    let locked = |reason: String| Selection { locked: Some(reason), ..Default::default() };
+    let locked = |reason: Problem| Selection { locked: Some(reason), ..Default::default() };
     let Some(client) = shared.client() else {
-        return locked("Syncthing is not connected".into());
+        return locked(Msg::NotConnected.into());
     };
     load_selection(&client, is_windows(shared), folder).unwrap_or_else(locked)
 }
 
-/// The error text says why the ignore file cannot be used.
-pub fn load_selection(client: &Client, windows: bool, folder: &str) -> Result<Selection, String> {
+/// The error says why the ignore file cannot be used.
+pub fn load_selection(client: &Client, windows: bool, folder: &str) -> Result<Selection, Problem> {
     let file = read(client, windows, folder)?.1;
     Ok(Selection {
         user_patterns: file.has_user_patterns(),
@@ -167,54 +193,52 @@ pub fn load_selection(client: &Client, windows: bool, folder: &str) -> Result<Se
     })
 }
 
-fn folder_config(client: &Client, folder: &str) -> Result<FolderConfig, String> {
-    let found = client.config().map_err(text)?.folders.into_iter().find(|it| it.id == folder);
-    found.ok_or_else(|| "Syncthing does not have this folder any more.".to_owned())
+fn folder_config(client: &Client, folder: &str) -> Result<FolderConfig, Problem> {
+    let found = client.config()?.folders.into_iter().find(|it| it.id == folder);
+    found.ok_or_else(|| Msg::FolderGone.into())
 }
 
 /// Fails unless the lines of the ignore file are really known.
-fn read(client: &Client, windows: bool, folder: &str) -> Result<(Vec<String>, IgnoreFile), String> {
+fn read(
+    client: &Client,
+    windows: bool,
+    folder: &str,
+) -> Result<(Vec<String>, IgnoreFile), Problem> {
     let config = folder_config(client, folder)?;
     if config.kind == "receiveencrypted" {
         // Syncthing writes the file of such a folder but never reads it.
-        return Err("This folder holds encrypted data, and Syncthing ignores nothing in it.".into());
+        return Err(Msg::EncryptedFolder.into());
     }
-    let answer = client.ignores(folder).map_err(text)?;
+    let answer = client.ignores(folder)?;
     if let Some(error) = answer.error.filter(|error| !error.is_empty()) {
-        return Err(format!("The ignore file of this folder has an error: {error}"));
+        return Err(Problem::new(Msg::IgnoreError, error));
     }
     if answer.ignore.is_none() && answer.expanded.is_none() {
         check_no_ignore_file(client, &config)?;
     }
     let lines = answer.ignore.unwrap_or_default();
-    let file = IgnoreFile::parse(&lines, windows).map_err(|_| {
-        "The block of this application in the ignore file was edited by hand. Remove the block \
-         to use the checkboxes again."
-            .to_owned()
-    })?;
+    let file = IgnoreFile::parse(&lines, windows).map_err(|_| Problem::from(Msg::BlockEdited))?;
     Ok((lines, file))
 }
 
 /// Syncthing says that there is no ignore file. It says the same when the whole folder is
 /// missing, for example with its disk, and when the file is a link to nowhere. Writing would
 /// then create or replace something that nobody has read, so this looks at the disk.
-fn check_no_ignore_file(client: &Client, config: &FolderConfig) -> Result<(), String> {
+fn check_no_ignore_file(client: &Client, config: &FolderConfig) -> Result<(), Problem> {
     let path = config.path.as_str();
     let root = match path.strip_prefix('~') {
         Some(rest) if rest.is_empty() || rest.starts_with(std::path::is_separator) => {
-            let home = client.system_status().map_err(text)?.tilde;
+            let home = client.system_status()?.tilde;
             std::path::Path::new(&home).join(rest.trim_start_matches(std::path::is_separator))
         }
         _ => path.into(),
     };
     if root.join(&config.marker_name).symlink_metadata().is_err() {
-        return Err("The folder or its marker was not found on this computer, so its ignore \
-                    file is not known."
-            .into());
+        return Err(Msg::MarkerMissing.into());
     }
     match root.join(".stignore").symlink_metadata() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        _ => Err("The folder has an ignore file that Syncthing cannot read.".into()),
+        _ => Err(Msg::IgnoreUnreadable.into()),
     }
 }
 
@@ -224,10 +248,10 @@ pub fn apply(
     folder: &str,
     baseline: &Rules,
     rules: &Rules,
-) -> Result<(), String> {
+) -> Result<(), Problem> {
     let (old, file) = read(client, windows, folder)?;
     if file.rules != *baseline {
-        return Err("The selection was changed somewhere else and has been loaded again.".into());
+        return Err(Msg::SelectionChanged.into());
     }
     write_checked(client, folder, &old, &file.with_rules(rules))
 }
@@ -239,48 +263,19 @@ pub fn write_checked(
     folder: &str,
     old: &[String],
     new: &[String],
-) -> Result<(), String> {
-    let answer = client.set_ignores(folder, new).map_err(text)?;
+) -> Result<(), Problem> {
+    let answer = client.set_ignores(folder, new)?;
     let error = answer.error.filter(|error| !error.is_empty());
     let written = answer.ignore.unwrap_or_default() == new;
     let reason = match error {
         None if written => return Ok(()),
         Some(error) if written => error,
-        _ => {
-            return Err("Syncthing did not confirm the selection, or the ignore file was changed \
-                        at the same time. Check the ignore file."
-                .into());
-        }
+        _ => return Err(Msg::NotConfirmed.into()),
     };
-    let restored = client.set_ignores(folder, old).map_err(text)?;
+    let restored = client.set_ignores(folder, old)?;
     if restored.ignore.unwrap_or_default() == old {
-        Err(format!("Syncthing did not accept the selection, nothing was changed: {reason}"))
+        Err(Problem::new(Msg::Refused, reason))
     } else {
-        Err(format!("Syncthing did not accept the selection: {reason}. Check the ignore file."))
-    }
-}
-
-/// Syncthing replaces a folder when the id exists, so the id has to be a new one.
-fn new_folder_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut random = std::hash::RandomState::new().build_hasher().finish();
-    let mut id = String::new();
-    for at in 0..10 {
-        if at == 5 {
-            id.push('-');
-        }
-        id.push(char::from(b"abcdefghijkmnopqrstuvwxyz2345679"[(random % 32) as usize]));
-        random /= 32;
-    }
-    id
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn folder_ids_look_like_those_of_syncthing_and_differ() {
-        let (one, two) = (super::new_folder_id(), super::new_folder_id());
-        assert_eq!((one.len(), one.find('-')), (11, Some(5)));
-        assert_ne!(one, two);
+        Err(Problem::new(Msg::RefusedCheckFile, reason))
     }
 }

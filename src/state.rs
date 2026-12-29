@@ -2,23 +2,16 @@
 //! thread copies from it, and nobody holds its lock during I/O.
 
 use crate::client::Client;
+pub use crate::gen_ui::{CellState, ConnState, PauseAction, RowState, TrayKind};
+use crate::local::Local;
+use crate::problem::Problem;
 use crate::types::*;
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum Conn {
-    #[default]
-    Connecting,
-    Connected,
-    NotFound,
-    NotRunning,
-    AuthFailed,
-    Unsupported,
-}
-
+/// What Syncthing itself says about a folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FolderState {
     #[default]
@@ -35,10 +28,21 @@ pub struct Folder {
     pub label: String,
     pub path: String,
     pub paused: bool,
-    pub devices: Vec<String>,
+    /// Syncthing's name of the folder type, such as `sendonly`.
+    pub kind: String,
+    /// The other devices that the folder is shared with.
+    pub shares: BTreeMap<String, Share>,
     pub status: FolderStatus,
+    /// The status belongs to the running folder, not to the time before a pause.
+    fresh: bool,
     /// Stays set through the retries of a failing folder, so that each failure is reported once.
     failing: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Share {
+    pub introduced_by: String,
+    pub encrypted: bool,
 }
 
 impl Folder {
@@ -65,11 +69,11 @@ impl Folder {
         (self.status.global_total_items, self.status.global_bytes)
     }
 
-    pub fn error_text(&self) -> String {
-        if self.status.error.is_empty() && self.status.pull_errors > 0 {
-            format!("{} items could not be synced", self.status.pull_errors)
-        } else {
-            self.status.error.clone()
+    fn failure(&self) -> Failure {
+        Failure {
+            folder: self.label.clone(),
+            error: self.status.error.clone(),
+            failed_items: self.status.pull_errors,
         }
     }
 }
@@ -79,39 +83,59 @@ pub struct Device {
     pub name: String,
     pub paused: bool,
     pub connected: bool,
-    /// Bytes (global, needed) per folder shared with the device.
-    completion: BTreeMap<String, (u64, u64)>,
+    pub introduced_by: String,
+    /// As Syncthing writes it; nothing when the device was never connected.
+    pub last_seen: String,
+    /// The answer for each folder that is shared with the device.
+    completion: BTreeMap<String, Completion>,
 }
 
 impl Device {
-    pub fn percent(&self) -> i32 {
-        let sums = self.completion.values().fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
-        percent(sums.0, sums.1)
+    pub fn is_active(&self) -> bool {
+        self.connected && !self.paused
     }
 }
 
 /// Rounded down, so that 100 % means that nothing is missing.
-fn percent(global: u64, need: u64) -> i32 {
+pub fn percent(global: u64, need: u64) -> i32 {
     if need == 0 || global == 0 {
         return 100;
     }
     (global.saturating_sub(need) as f64 / global as f64 * 100.0) as i32
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TrayKind {
-    Offline,
-    Idle,
-    Syncing,
-    Paused,
-    Error,
+/// What is known about one folder on one device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Cell {
+    pub state: CellState,
+    /// There is no connection, so this is what was known last.
+    pub dim: bool,
+    /// Bytes of the folder, and how many of them are missing on that device.
+    pub global: u64,
+    pub need: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl Cell {
+    /// The device takes part now, and something is missing on it.
+    pub fn is_syncing(&self) -> bool {
+        self.state == CellState::Shared && !self.dim && self.need > 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct TrayState {
     pub kind: TrayKind,
-    pub text: String,
-    pub paused: bool,
+    pub conn: ConnState,
+    pub action: PauseAction,
+}
+
+/// A folder has started to fail. For a notification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub folder: String,
+    /// Without it, items could not be synced.
+    pub error: String,
+    pub failed_items: u64,
 }
 
 /// What the caller has to do after an event was applied.
@@ -119,77 +143,122 @@ pub struct TrayState {
 pub enum Effect {
     None,
     ReloadConfig,
-    /// The folder has started to fail: its name and the reason, for a notification.
-    Failed(String, String),
+    ReloadPending,
+    Failed(Failure),
 }
 
 #[derive(Debug, Default)]
 pub struct AppState {
-    pub conn: Conn,
-    pub conn_text: String,
+    pub conn: ConnState,
+    pub problem: Problem,
     /// Counts the connections, so that a reconnect is noticed also after the window was hidden.
     pub connects: u64,
     pub my_id: String,
+    pub my_name: String,
     pub version: SystemVersion,
     pub folders: BTreeMap<String, Folder>,
+    /// All devices but this one.
     pub devices: BTreeMap<String, Device>,
+    /// Folders that other devices offer, as (folder, device).
+    pub offers: BTreeSet<(String, String)>,
+    /// The devices that this application has paused; see `edit`.
+    pub paused_here: BTreeSet<String>,
 }
 
 impl AppState {
     /// Takes over the configuration and keeps what is known about folders and devices that
-    /// are still there. Returns the folders that need a fresh status.
-    pub fn set_config(&mut self, config: Config) -> Vec<String> {
-        let mut stale = Vec::new();
+    /// are still there.
+    pub fn set_config(&mut self, config: Config) {
         let mut old = std::mem::take(&mut self.folders);
         for folder in config.folders {
-            let known = old.remove(&folder.id);
-            if !folder.paused && known.as_ref().is_none_or(|known| known.paused) {
-                stale.push(folder.id.clone());
-            }
-            let mut entry = known.unwrap_or_default();
-            entry.label = if folder.label.is_empty() { folder.id.clone() } else { folder.label };
+            let mut entry = old.remove(&folder.id).unwrap_or_default();
+            entry.label = shown(&folder.label, &folder.id);
             entry.path = folder.path;
+            entry.kind = folder.kind;
             entry.paused = folder.paused;
-            entry.devices = folder.devices.into_iter().map(|device| device.device_id).collect();
+            entry.fresh &= !folder.paused;
+            let others = folder.devices.into_iter().filter(|it| it.device_id != self.my_id);
+            entry.shares = others
+                .map(|it| {
+                    let share = Share { introduced_by: it.introduced_by, encrypted: it.encrypted };
+                    (it.device_id, share)
+                })
+                .collect();
             self.folders.insert(folder.id, entry);
         }
         let mut old = std::mem::take(&mut self.devices);
         for device in config.devices {
-            if device.device_id == self.my_id {
+            let id = device.device_id;
+            let name = shown(&device.name, short_id(&id));
+            if id == self.my_id {
+                self.my_name = name;
                 continue;
             }
-            let mut entry = old.remove(&device.device_id).unwrap_or_default();
-            let short_id = device.device_id.get(..7).unwrap_or_default();
-            entry.name = if device.name.is_empty() { short_id.into() } else { device.name };
+            let mut entry = old.remove(&id).unwrap_or_default();
+            entry.name = name;
             entry.paused = device.paused;
-            entry.completion.retain(|folder, _| self.folders.contains_key(folder));
-            self.devices.insert(device.device_id, entry);
+            entry.introduced_by = device.introduced_by;
+            let is_shared = |folder: &Folder| folder.shares.contains_key(&id);
+            entry.completion.retain(|folder, _| self.folders.get(folder).is_some_and(is_shared));
+            self.devices.insert(id, entry);
         }
-        stale
     }
 
-    pub fn active_folders(&self) -> Vec<String> {
-        let active = self.folders.iter().filter(|(_, folder)| !folder.paused);
-        active.map(|(id, _)| id.clone()).collect()
+    /// The running folders whose status is not known, or all of them.
+    pub fn missing_statuses(&self, all: bool) -> Vec<String> {
+        let missing = self.folders.iter().filter(|(_, it)| !it.paused && (all || !it.fresh));
+        missing.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The shares of running folders that nothing is known about, or all of them, as
+    /// (folder, device).
+    pub fn missing_completions(&self, all: bool) -> Vec<(String, String)> {
+        let folders = self.folders.iter().filter(|(_, folder)| !folder.paused);
+        let pairs = folders.flat_map(|(id, folder)| folder.shares.keys().map(move |it| (id, it)));
+        pairs
+            .filter(|(folder, device)| {
+                self.devices
+                    .get(*device)
+                    .is_some_and(|it| all || !it.completion.contains_key(*folder))
+            })
+            .map(|(folder, device)| (folder.clone(), device.clone()))
+            .collect()
     }
 
     pub fn set_folder_status(&mut self, folder: &str, status: FolderStatus) -> Effect {
         let Some(entry) = self.folders.get_mut(folder) else { return Effect::None };
         entry.status = status;
+        entry.fresh = !entry.paused;
         Self::folder_changed(entry)
     }
 
     pub fn set_completion(&mut self, answer: Completion) {
         if let Some(device) = self.devices.get_mut(&answer.device) {
-            device.completion.insert(answer.folder, (answer.global_bytes, answer.need_bytes));
+            device.completion.insert(answer.folder.clone(), answer);
         }
+    }
+
+    pub fn set_last_seen(&mut self, statistics: BTreeMap<String, DeviceStatistics>) {
+        for (id, device) in &mut self.devices {
+            let seen = statistics.get(id).map_or("", |it| it.last_seen.as_str());
+            // The start of the Unix time, in any time zone, stands for never.
+            let never = seen.starts_with("1970-01-01") || seen.starts_with("1969-12-31");
+            device.last_seen = if never { String::new() } else { seen.to_owned() };
+        }
+    }
+
+    pub fn set_offers(&mut self, pending: BTreeMap<String, PendingFolder>) {
+        let pairs = |(folder, it): (String, PendingFolder)| {
+            it.offered_by.into_keys().map(move |device| (folder.clone(), device))
+        };
+        self.offers = pending.into_iter().flat_map(pairs).collect();
     }
 
     fn folder_changed(folder: &mut Folder) -> Effect {
         match folder.state() {
             FolderState::Error if !folder.failing => {
                 folder.failing = true;
-                Effect::Failed(folder.label.clone(), folder.error_text())
+                Effect::Failed(folder.failure())
             }
             FolderState::Idle => {
                 folder.failing = false;
@@ -203,6 +272,7 @@ impl AppState {
         let text = |key: &str| event.data[key].as_str().unwrap_or_default();
         match event.kind.as_str() {
             "ConfigSaved" => return Effect::ReloadConfig,
+            "PendingFoldersChanged" => return Effect::ReloadPending,
             "StateChanged" => {
                 if let Some(folder) = self.folders.get_mut(text("folder")) {
                     folder.status.state = text("to").to_owned();
@@ -235,6 +305,7 @@ impl AppState {
             "DeviceConnected" | "DeviceDisconnected" => {
                 if let Some(device) = self.devices.get_mut(text("id")) {
                     device.connected = event.kind == "DeviceConnected";
+                    device.last_seen = event.time.clone();
                 }
             }
             "DevicePaused" | "DeviceResumed" => {
@@ -247,49 +318,167 @@ impl AppState {
         Effect::None
     }
 
-    pub fn tray(&self) -> TrayState {
-        let paused = !self.devices.is_empty() && self.devices.values().all(|device| device.paused);
-        let any = |state| self.folders.values().any(|folder| folder.state() == state);
-        let (kind, text) = if self.conn != Conn::Connected {
-            (TrayKind::Offline, conn_label(self.conn))
-        } else if any(FolderState::Error) {
-            (TrayKind::Error, "a folder has a problem")
-        } else if paused {
-            (TrayKind::Paused, "paused")
-        } else if any(FolderState::Syncing) {
-            (TrayKind::Syncing, "syncing")
-        } else if self.folders.values().any(|f| !f.paused && f.status.need_total_items > 0) {
-            (TrayKind::Idle, "waiting for other devices")
+    // What the window and the tray show
+
+    /// Rows and columns: by name, and those with one name always in the same order.
+    pub fn sorted_folders(&self) -> Vec<(&String, &Folder)> {
+        let mut folders: Vec<_> = self.folders.iter().collect();
+        folders.sort_by_cached_key(|(id, folder)| (folder.label.to_lowercase(), *id));
+        folders
+    }
+
+    pub fn sorted_devices(&self) -> Vec<(&String, &Device)> {
+        let mut devices: Vec<_> = self.devices.iter().collect();
+        devices.sort_by_cached_key(|(id, device)| (device.name.to_lowercase(), *id));
+        devices
+    }
+
+    pub fn cell(&self, folder: (&String, &Folder), device: (&String, &Device)) -> Cell {
+        let ((folder_id, folder), (device_id, device)) = (folder, device);
+        let known = device.completion.get(folder_id);
+        let state = if !folder.shares.contains_key(device_id) {
+            if self.offers.contains(&(folder_id.clone(), device_id.clone())) {
+                CellState::Offered
+            } else {
+                CellState::Off
+            }
+        } else if folder.paused {
+            // Syncthing says nothing about it, only that it is shared.
+            CellState::Shared
         } else {
-            (TrayKind::Idle, "up to date")
+            // Without an index from the device it has never shared the folder. With one, the state
+            // is unknown only for a moment after each connection.
+            let was_shared = known.is_some_and(|it| it.sequence > 0);
+            match known.map_or("", |it| it.remote_state.as_str()) {
+                _ if !device.is_active() && was_shared => CellState::Shared,
+                _ if !device.is_active() => CellState::WaitingOffline,
+                "valid" => CellState::Shared,
+                "paused" => CellState::PausedThere,
+                "notSharing" => CellState::Waiting,
+                _ if was_shared => CellState::Shared,
+                _ => CellState::Waiting,
+            }
         };
-        TrayState { kind, text: text.into(), paused }
+        Cell {
+            state,
+            dim: folder.paused || !device.is_active(),
+            global: known.map_or(0, |it| it.global_bytes),
+            need: known.map_or(0, |it| it.need_bytes),
+        }
+    }
+
+    /// The state of a row, its percentage, and the device that `WaitingDevice` is about.
+    pub fn row_state(&self, id: &String, folder: &Folder) -> (RowState, i32, &str) {
+        let devices = self.sorted_devices();
+        let shares = devices.iter().filter(|(id, _)| folder.shares.contains_key(*id));
+        let cells: Vec<_> =
+            shares.map(|(at, it)| (it, self.cell((id, folder), (*at, *it)))).collect();
+        let missing = folder.status.need_total_items > 0;
+        let there = cells.iter().filter(|(_, cell)| cell.is_syncing());
+        let state = match folder.state() {
+            FolderState::Unknown => RowState::Starting,
+            FolderState::Error => RowState::Error,
+            FolderState::Paused => RowState::Paused,
+            FolderState::Syncing => return (RowState::Syncing, folder.percent(), ""),
+            FolderState::Scanning => RowState::Scanning,
+            FolderState::Idle if missing && folder.kind == "sendonly" => RowState::Differs,
+            FolderState::Idle if missing => {
+                let away = cells.iter().find(|(device, _)| !device.is_active());
+                match away {
+                    Some((device, _)) => return (RowState::WaitingDevice, 100, &device.name),
+                    None => RowState::Behind,
+                }
+            }
+            FolderState::Idle => {
+                let least = there.map(|(_, cell)| percent(cell.global, cell.need)).min();
+                let is_waiting = |cell: &Cell| {
+                    matches!(cell.state, CellState::Waiting | CellState::WaitingOffline)
+                };
+                match least {
+                    Some(least) => return (RowState::Syncing, least, ""),
+                    None if cells.is_empty() => RowState::OnlyHere,
+                    None if cells.iter().all(|(_, cell)| is_waiting(cell)) => {
+                        RowState::WaitingAnswer
+                    }
+                    None => RowState::UpToDate,
+                }
+            }
+        };
+        (state, 100, "")
+    }
+
+    /// Whether no other device takes part because all are paused.
+    pub fn all_paused(&self) -> bool {
+        !self.devices.is_empty() && self.devices.values().all(|device| device.paused)
+    }
+
+    fn pause_action(&self) -> PauseAction {
+        if self.conn != ConnState::Connected {
+            PauseAction::None
+        } else if !self.paused_here.is_empty() {
+            PauseAction::Resume
+        } else if self.devices.values().any(|device| !device.paused) {
+            PauseAction::Pause
+        } else {
+            // All are paused in Syncthing, where the user can resume them.
+            PauseAction::None
+        }
+    }
+
+    pub fn tray(&self) -> TrayState {
+        let rows: Vec<_> = self.folders.iter().map(|(id, it)| self.row_state(id, it).0).collect();
+        let kind = if self.conn != ConnState::Connected {
+            TrayKind::Offline
+        } else if rows.contains(&RowState::Error) {
+            TrayKind::Error
+        } else if self.all_paused() {
+            TrayKind::Paused
+        } else if rows.contains(&RowState::Syncing) {
+            TrayKind::Syncing
+        } else if rows.contains(&RowState::WaitingDevice) || rows.contains(&RowState::Behind) {
+            TrayKind::Waiting
+        } else {
+            TrayKind::Idle
+        };
+        TrayState { kind, conn: self.conn, action: self.pause_action() }
     }
 }
 
-pub fn conn_label(conn: Conn) -> &'static str {
-    match conn {
-        Conn::Connecting => "connecting",
-        Conn::Connected => "connected",
-        Conn::NotFound => "Syncthing not found",
-        Conn::NotRunning => "Syncthing is not running",
-        Conn::AuthFailed => "Syncthing refused the API key",
-        Conn::Unsupported => "Syncthing setup not supported",
-    }
+/// The first group of a device ID.
+pub fn short_id(id: &str) -> &str {
+    id.get(..7).unwrap_or(id)
+}
+
+/// The name for the window. Names can come from other devices, so they are cut to one line of
+/// a sane length.
+fn shown(name: &str, instead: &str) -> String {
+    let name: String = name.trim().chars().filter(|it| !it.is_control()).take(200).collect();
+    if name.is_empty() { instead.to_owned() } else { name }
 }
 
 /// Everything the threads share.
 #[derive(Default)]
 pub struct Shared {
     state: Mutex<AppState>,
+    local: Mutex<Local>,
     client: Mutex<Option<Client>>,
     visible: AtomicBool,
 }
 
 impl Shared {
+    pub fn new(local: Local) -> Self {
+        Self { local: Mutex::new(local), ..Default::default() }
+    }
+
     /// Never hold the guard across network or file access.
     pub fn state(&self) -> MutexGuard<'_, AppState> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Only for `edit`, which holds the guard during requests and takes the one of the state
+    /// second. The UI thread must not wait for it.
+    pub(crate) fn local(&self) -> MutexGuard<'_, Local> {
+        self.local.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The client of the current connection; none while disconnected.
@@ -316,17 +505,19 @@ mod tests {
     use serde_json::json;
 
     fn event(kind: &str, data: serde_json::Value) -> Event {
-        Event { id: 1, global_id: 1, kind: kind.into(), data }
+        Event { id: 1, global_id: 1, kind: kind.into(), time: "2026-01-02".into(), data }
     }
 
     fn state() -> AppState {
         let mut state =
-            AppState { my_id: "ME".into(), conn: Conn::Connected, ..Default::default() };
+            AppState { my_id: "ME".into(), conn: ConnState::Connected, ..Default::default() };
         let config = json!({
-            "folders": [{"id": "f", "label": "Files", "path": "/f"}],
-            "devices": [{"deviceID": "ME"}, {"deviceID": "OTHER12-X", "name": ""}],
+            "folders": [{"id": "f", "label": "Files", "path": "/f", "devices": [
+                {"deviceID": "ME"}, {"deviceID": "OTHER12-X"},
+            ]}],
+            "devices": [{"deviceID": "ME", "name": "mine"}, {"deviceID": "OTHER12-X", "name": ""}],
         });
-        assert_eq!(state.set_config(serde_json::from_value(config).unwrap()), ["f"]);
+        state.set_config(serde_json::from_value(config).unwrap());
         state
     }
 
@@ -334,17 +525,53 @@ mod tests {
         event("StateChanged", json!({"folder": "f", "to": to, "error": "disk is gone"}))
     }
 
+    /// Tells the state what the other device says about the folder.
+    fn answer(state: &mut AppState, remote: &str, sequence: u64, need: u64) {
+        let data = json!({"folder": "f", "device": "OTHER12-X", "remoteState": remote,
+            "sequence": sequence, "globalBytes": 100, "needBytes": need});
+        state.apply(&event("FolderCompletion", data));
+    }
+
+    fn cell(state: &AppState) -> (CellState, bool) {
+        let (folders, devices) = (state.sorted_folders(), state.sorted_devices());
+        let cell = state.cell(folders[0], devices[0]);
+        (cell.state, cell.dim)
+    }
+
+    fn row(state: &AppState) -> (RowState, i32, &str) {
+        let (id, folder) = state.folders.iter().next().unwrap();
+        state.row_state(id, folder)
+    }
+
+    fn connect(state: &mut AppState, kind: &str) {
+        state.apply(&event(kind, json!({"id": "OTHER12-X"})));
+    }
+
     #[test]
     fn own_device_is_not_listed_and_unnamed_ones_show_their_id() {
         let state = state();
-        assert_eq!(state.devices.len(), 1);
+        assert_eq!((state.devices.len(), state.my_name.as_str()), (1, "mine"));
         assert_eq!(state.devices["OTHER12-X"].name, "OTHER12");
+        assert_eq!(state.folders["f"].shares.len(), 1);
+        assert_eq!(state.missing_statuses(false), ["f"]);
+        assert_eq!(state.missing_completions(false), [("f".into(), "OTHER12-X".into())]);
+    }
+
+    #[test]
+    fn names_from_other_devices_stay_on_one_line() {
+        assert_eq!(shown(" two\nlines\u{7} ", "id"), "twolines");
+        assert_eq!(shown("\n", "id"), "id");
+        assert_eq!(shown(&"x".repeat(5000), "id").len(), 200);
     }
 
     #[test]
     fn a_failing_folder_is_reported_once_until_it_recovers() {
         let mut state = state();
-        let failed = Effect::Failed("Files".into(), "disk is gone".into());
+        let failed = Effect::Failed(Failure {
+            folder: "Files".into(),
+            error: "disk is gone".into(),
+            failed_items: 0,
+        });
         assert_eq!(state.apply(&changed("error")), failed);
         assert_eq!(state.tray().kind, TrayKind::Error);
         assert_eq!(state.apply(&changed("scanning")), Effect::None);
@@ -360,20 +587,92 @@ mod tests {
         let errors = json!({"folder": "f", "errors": [{"path": "a", "error": "b"}]});
         assert_eq!(state.apply(&event("FolderErrors", errors)), Effect::None);
         let idle = event("StateChanged", json!({"folder": "f", "to": "idle"}));
-        let text = "1 items could not be synced".to_owned();
-        assert_eq!(state.apply(&idle), Effect::Failed("Files".into(), text));
+        let failure = Failure { folder: "Files".into(), error: String::new(), failed_items: 1 };
+        assert_eq!(state.apply(&idle), Effect::Failed(failure));
     }
 
     #[test]
-    fn tray_shows_the_most_important_state() {
+    fn a_cell_follows_the_answer_of_the_device() {
         let mut state = state();
-        state.apply(&event("StateChanged", json!({"folder": "f", "to": "syncing"})));
+        assert_eq!(cell(&state), (CellState::WaitingOffline, true));
+        connect(&mut state, "DeviceConnected");
+        for (remote, sequence, expected) in [
+            ("unknown", 0, CellState::Waiting),
+            ("notSharing", 0, CellState::Waiting),
+            ("valid", 0, CellState::Shared),
+            ("paused", 3, CellState::PausedThere),
+            ("notSharing", 3, CellState::Waiting),
+            // Just connected again.
+            ("unknown", 3, CellState::Shared),
+        ] {
+            answer(&mut state, remote, sequence, 0);
+            assert_eq!(cell(&state), (expected, false), "{remote} {sequence}");
+        }
+        connect(&mut state, "DeviceDisconnected");
+        assert_eq!(cell(&state), (CellState::Shared, true));
+        assert_eq!(state.devices["OTHER12-X"].last_seen, "2026-01-02");
+
+        state.folders.get_mut("f").unwrap().shares.clear();
+        assert_eq!(cell(&state).0, CellState::Off);
+        let pending = json!({"f": {"offeredBy": {"OTHER12-X": {"label": "x"}}}});
+        state.set_offers(serde_json::from_value(pending).unwrap());
+        assert_eq!(cell(&state).0, CellState::Offered);
+    }
+
+    #[test]
+    fn a_row_shows_what_matters_most() {
+        let mut state = state();
+        assert_eq!(row(&state).0, RowState::Starting);
+        state.apply(&event("StateChanged", json!({"folder": "f", "to": "idle"})));
+        assert_eq!(row(&state).0, RowState::WaitingAnswer);
+        connect(&mut state, "DeviceConnected");
+        answer(&mut state, "valid", 1, 0);
+        assert_eq!(row(&state).0, RowState::UpToDate);
+        answer(&mut state, "valid", 1, 25);
+        assert_eq!(row(&state), (RowState::Syncing, 75, ""));
         assert_eq!(state.tray().kind, TrayKind::Syncing);
+
+        state.folders.get_mut("f").unwrap().status.need_total_items = 1;
+        assert_eq!(row(&state).0, RowState::Behind);
+        connect(&mut state, "DeviceDisconnected");
+        assert_eq!(row(&state), (RowState::WaitingDevice, 100, "OTHER12"));
+        assert_eq!(state.tray().kind, TrayKind::Waiting);
+        state.folders.get_mut("f").unwrap().kind = "sendonly".into();
+        assert_eq!(row(&state).0, RowState::Differs);
+        state.apply(&event("StateChanged", json!({"folder": "f", "to": "scanning"})));
+        assert_eq!(row(&state).0, RowState::Scanning);
+        state.apply(&event("FolderPaused", json!({"id": "f"})));
+        assert_eq!(row(&state).0, RowState::Paused);
+        assert_eq!(cell(&state), (CellState::Shared, true));
+    }
+
+    #[test]
+    fn a_folder_is_asked_again_after_a_pause() {
+        let mut state = state();
+        state.set_folder_status("f", FolderStatus::default());
+        assert!(state.missing_statuses(false).is_empty());
+        let config = |paused: bool| {
+            let config = json!({"folders": [{"id": "f", "paused": paused}]});
+            serde_json::from_value(config).unwrap()
+        };
+        state.set_config(config(true));
+        assert!(state.missing_statuses(false).is_empty(), "Syncthing has no answer for it");
+        state.set_config(config(false));
+        assert_eq!(state.missing_statuses(false), ["f"]);
+    }
+
+    #[test]
+    fn only_a_pause_from_here_can_be_resumed_here() {
+        let mut state = state();
+        assert_eq!(state.tray().action, PauseAction::Pause);
         state.apply(&event("DevicePaused", json!({"device": "OTHER12-X"})));
         let tray = state.tray();
-        assert_eq!((tray.kind, tray.paused), (TrayKind::Paused, true));
-        state.conn = Conn::NotRunning;
-        assert_eq!(state.tray().kind, TrayKind::Offline);
+        assert_eq!((tray.kind, tray.action), (TrayKind::Paused, PauseAction::None));
+        state.paused_here.insert("OTHER12-X".into());
+        assert_eq!(state.tray().action, PauseAction::Resume);
+        state.conn = ConnState::NotRunning;
+        let tray = state.tray();
+        assert_eq!((tray.kind, tray.action), (TrayKind::Offline, PauseAction::None));
     }
 
     #[test]
@@ -381,5 +680,17 @@ mod tests {
         assert_eq!(percent(1_000_000, 1), 99);
         assert_eq!(percent(0, 0), 100);
         assert_eq!(percent(100, 100), 0);
+    }
+
+    #[test]
+    fn a_device_that_was_never_connected_has_no_time() {
+        let mut state = state();
+        for (seen, expected) in
+            [("1970-01-01T01:00:00+01:00", ""), ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z")]
+        {
+            let statistics = json!({"OTHER12-X": {"lastSeen": seen}});
+            state.set_last_seen(serde_json::from_value(statistics).unwrap());
+            assert_eq!(state.devices["OTHER12-X"].last_seen, expected);
+        }
     }
 }

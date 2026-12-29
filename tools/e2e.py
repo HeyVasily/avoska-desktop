@@ -33,7 +33,7 @@ from desktop import (TOOLS, App, Blocked, Desktop, LinuxDesktop, NoDesktop, maco
 from mcp_client import Mcp
 from rest_checks import REST_CHECKS
 from sync_checks import SYNC_CHECKS
-from syncthing_fixture import Syncthing, connect, wait_for
+from syncthing_fixture import Syncthing, connect, new_device_id, wait_for
 
 ROOT = TOOLS.parent
 LINUX = sys.platform.startswith("linux")
@@ -112,10 +112,9 @@ class Context:
         return app, mcp.connect()
 
     def ready(self, syncthing, *args, focus=False, **options):
-        """A started application that shows the top level of the first folder."""
+        """A started application that shows the table of the folders."""
         app = self.app(syncthing, *args, **options)
         app.wait("ready", port=syncthing.port)
-        app.wait("tree")
         wait_for("the window", lambda: self.desktop.window(app))
         if focus:
             self.desktop.activate(app)
@@ -168,13 +167,20 @@ def differs(desktop, app, before, after):
         return ImageChops.difference(one.convert("RGB").crop(region), two.convert("RGB").crop(region)).getbbox()
 
 
-def focus_tree(desktop, app):
-    for presses in range(1, 21):
-        mark = app.mark()
-        desktop.key("Tab")
-        if any(event["event"] == "tree-focus" and event["focus"] for event in app.events()[mark:]):
-            return presses
-    raise AssertionError("Tab does not reach the tree")
+def press(desktop, app, key, kind, /, **fields):
+    """A key and what the state log has to say about it."""
+    mark = app.mark()
+    desktop.key(key)
+    return app.wait(kind, mark, **fields)
+
+
+def open_files(desktop, app):
+    """The files of the first folder, with the keyboard: the table has it when the window opens."""
+    mark = app.mark()
+    press(desktop, app, "Return", "dialog", kind="Folder")
+    press(desktop, app, "Return", "dialog", kind="Files")
+    app.wait("tree", mark, rows=3)
+    app.wait("tree-focus", mark, focus=True)
 
 
 # Checks on every system, through the build with the MCP server
@@ -187,6 +193,7 @@ def selection_and_folders(test):
     picked = test.dir / "picked"
     picked.mkdir()
     app, mcp = test.mcp_app(one, more_env={"AVOSKA_E2E_PICK_FOLDER": str(picked)})
+    mcp.open_files(app, "Family archive")
     app.wait("tree", rows=3)
     mcp.act("Documents", "Expand")
     app.wait("tree", rows=6)
@@ -209,12 +216,16 @@ def selection_and_folders(test):
     app.wait("applied", mark, ok=True)
     assert not ignore.exists()
 
-    mcp.set_value("Name of a new folder", UNICODE)
-    mcp.click("Add folder...")
+    mcp.close_dialog(app)
+    mcp.click("Add folder")
+    app.wait("dialog", mark, kind="AddFolder")
+    mcp.set_value("Name of the folder", UNICODE)
+    mcp.click("Choose directory…")
     added = wait_for("the new folder", lambda: next(
         (folder for folder in one.get("/rest/config/folders") if folder["label"] == UNICODE), None))
     assert Path(added["path"]) == picked and added["type"] == "sendreceive", added
-    wait_for("the new folder in the window", lambda: mcp.find_all(UNICODE))
+    app.wait("added", ok=True)
+    mcp.expect(UNICODE, description="Only here, 0 B · 0 files")
 
     for label, paused in (("Pause syncing", True), ("Resume syncing", False)):
         mcp.click(label)
@@ -232,6 +243,7 @@ def new_files_and_a_pause(test):
     one.add_folder("late", "Late files", files)
     one.wait_idle("late")
     app, mcp = test.mcp_app(one)
+    mcp.open_files(app, "Late files")
     app.wait("tree", rows=0)
     mark = app.mark()
     (files / "first.txt").write_text("first")
@@ -265,7 +277,16 @@ def hide_and_show(test):
     """Closing hides the window, a second launch shows it, while Syncthing keeps running."""
     one, _two = test.small_folders()
     app, mcp = test.mcp_app(one)
-    app.wait("tree")
+    # A second launch also shows a window that is open, and leaves its dialog as it is.
+    mcp.open_files(app, "Family archive")
+    mark = app.mark()
+    app.second()
+    app.wait("window", mark, state="shown")
+    wait_for("the window", lambda: test.desktop.window(app))
+    mcp.act("Documents", "Expand")
+    app.wait("tree", mark, rows=6)
+    test.screenshot("dialog")
+    mcp.close_dialog(app)
     for _ in range(test.options.cycles):
         mark = app.mark()
         app.second("--e2e-send", "close")
@@ -286,7 +307,8 @@ def about_and_autostart(test):
     one = test.syncthing()
     app, mcp = test.mcp_app(one)
     app.wait("autostart", on=False)
-    mcp.click("About")
+    mcp.click("Settings")
+    app.wait("dialog", kind="Settings")
     box = "Start in the tray when I log in"
     mcp.find("#MadeWithSlint")
     mcp.screenshot(test.output / f"{test.name}-about.png")
@@ -345,6 +367,120 @@ def connection_errors(test):
     app.wait("ready", mark)
 
 
+def many_folders(test, devices=12, folders=40):
+    """More devices and folders than there is room for."""
+    one = test.syncthing()
+    ids = [new_device_id(test.dir / f"device-{number}") for number in range(1, devices + 1)]
+    for number, device in enumerate(ids, 1):
+        one.request("POST", "/rest/config/devices",
+                    {"deviceID": device, "name": f"Device {number:02}", "addresses": ["tcp://127.0.0.1:1"]})
+    for number in range(1, folders + 1):
+        shares = [device for at, device in enumerate(ids) if (number + at) % 3]
+        one.add_folder(f"f{number}", f"Folder {number:02}", test.dir / f"folders/{number}", shares)
+    return one
+
+
+@check("checks")
+def large_table(test):
+    """12 devices and 40 folders: the cursor scrolls both ways and the names of the folders stay."""
+    app, mcp = test.mcp_app(many_folders(test))
+    window = mcp.call("get_window_properties", windowHandle=mcp.window)
+    scale = window.get("scaleFactor") or 1
+    width, height = (window["size"][side] / scale for side in ("width", "height"))
+
+    def place(label):
+        found = mcp.properties(label)
+        position = found.get("absolutePosition", {})
+        return position.get("x", 0), position.get("y", 0), found["size"]["width"], found["size"]["height"]
+
+    def in_view(label):
+        if not mcp.find_all(label):  # what is scrolled away is not always there
+            return False
+        x, y, wide, high = place(label)
+        return 0 <= x and x + wide <= width + 1 and 0 <= y and y + high <= height
+
+    names = place("Folder 01")[0]
+    assert not in_view("Folder 01, Device 12"), "there is nothing to scroll"
+    mcp.screenshot(test.output / f"{test.name}-start.png")
+    mcp.key("End")
+    app.wait("cursor", row=1, column=12)
+    wait_for("the last device", lambda: in_view("Folder 01, Device 12") and in_view("Device 12"), 5)
+    assert place("Folder 01")[0] == names, "the names of the folders have moved"
+    for _ in range(39):
+        mcp.key("Down")
+    app.wait("cursor", row=40, column=12)
+    wait_for("the last folder", lambda: in_view("Folder 40, Device 12") and in_view("Folder 40"), 5)
+    assert place("Folder 40")[0] == names and in_view("Device 12"), "the names or the header have moved"
+    mcp.screenshot(test.output / f"{test.name}-end.png")
+    mcp.key("Home")
+    app.wait("cursor", row=40, column=0)
+    for _ in range(40):
+        mcp.key("PageUp")
+    app.wait("cursor", row=1, column=0)
+    wait_for("the first folder", lambda: in_view("Folder 01"), 5)
+    mcp.key("Right")
+    wait_for("the first device", lambda: in_view("Folder 01, Device 01") and in_view("Device 01"), 5)
+
+
+@check("checks", on_x11)
+def small_window(test):
+    """The smallest size: everything that can be used is inside the window, also in a dialog."""
+    one, _two = test.small_folders()
+    app, mcp = test.mcp_app(one)
+    window = wait_for("the window", lambda: test.desktop.window(app))
+    run(["xdotool", "windowsize", "--sync", window, "800", "560"], test.desktop.env)
+    size = wait_for("the small window", lambda: (found := mcp.call(
+        "get_window_properties", windowHandle=mcp.window)["size"])["width"] == 800 and found)
+    assert size["height"] == 560, size
+
+    def inside(*labels):
+        for label in labels:
+            found = mcp.properties(label)
+            x, y = (found.get("absolutePosition", {}).get(axis, 0) for axis in "xy")
+            assert x >= 0 and y >= 0 and x + found["size"]["width"] <= 800 \
+                and y + found["size"]["height"] <= 560, (label, found)
+
+    inside("Settings", "Pause syncing", "Add folder", "Laptop", "Family archive", "Family archive, Laptop",
+           "Local notes, Laptop")
+    mcp.screenshot(test.output / f"{test.name}-table.png")
+    mcp.open_files(app, "Family archive")
+    app.wait("tree", rows=3)
+    inside("Close", "Refresh the files", "Documents", "Discard", "Apply")
+    mcp.screenshot(test.output / f"{test.name}-files.png")
+
+
+@check("checks")
+def light_and_dark(test):
+    """Both colour schemes draw the whole window and a dialog in their own colours."""
+    from PIL import Image, ImageStat
+    one, _two = test.small_folders()
+    for scheme in ("light", "dark"):
+        app, mcp = test.mcp_app(one, more_env={"AVOSKA_E2E_COLOR_SCHEME": scheme})
+        for part in ("table", "dialog"):
+            if part == "dialog":
+                mcp.open_dialog(app, "Family archive", "Folder")
+            time.sleep(0.3)
+            path = test.output / f"{test.name}-{scheme}-{part}.png"
+            mcp.screenshot(path)
+            with Image.open(path) as shot:
+                grey = shot.convert("L")
+                middle = grey.crop([side * share // 4 for side, share in zip(grey.size * 2, (1, 2, 3, 3))])
+                brightness = ImageStat.Stat(middle).mean[0]
+            assert (brightness > 128) == (scheme == "light"), f"{scheme} {part}: {brightness}"
+        app.stop()
+
+
+@check("checks", on_linux)
+def language(test):
+    """The window speaks the language of the system, and English when it does not know that one."""
+    one = test.syncthing()
+    for locale, label in (("ru_RU.UTF-8", "Настройки"), ("fi_FI.UTF-8", "Settings"), ("C.UTF-8", "Settings")):
+        app, mcp = test.mcp_app(one, more_env={
+            "AVOSKA_LANGUAGE": None, "LANGUAGE": None, "LC_ALL": None, "LC_MESSAGES": None, "LANG": locale})
+        mcp.find(label)
+        app.stop()
+
+
 # Checks of the files on two devices, see sync_checks.py. They look at the disk and reach the window
 # through the MCP server, so on Linux one of the two sessions is enough.
 CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland") for name, function in SYNC_CHECKS]
@@ -362,7 +498,7 @@ def keyboard(test):
     desktop = test.desktop
     if desktop.kind == "wayland":
         desktop.fill_screen(app)
-    test.result["tabs_to_tree"] = focus_tree(desktop, app)
+    open_files(desktop, app)
     steps = [("Down", "row", {"row": 1}), ("Up", "row", {"row": 0}), ("Right", "tree", {"rows": 6}),
              ("Down", "row", {"row": 1}), ("Down", "row", {"row": 2}), ("Down", "row", {"row": 3}),
              ("space", "check", {"check": 0}), ("space", "check", {"check": 1}), ("Left", "row", {"row": 0}),
@@ -385,19 +521,44 @@ def keyboard(test):
 
 
 @check("checks")
+def table_keyboard(test):
+    """The cursor goes through devices, folders and cells, opens their dialogs and stays where it was."""
+    one, _two = test.small_folders()
+    app = test.ready(one, focus=True)
+    desktop = test.desktop
+    if desktop.kind == "wayland":
+        desktop.fill_screen(app)
+    before = test.screenshot("0")
+    steps = [("Right", "cursor", {"row": 1, "column": 1}), ("Up", "cursor", {"row": 0, "column": 1}),
+             ("Return", "dialog", {"kind": "Device"}), ("Escape", "dialog", {"kind": "None"}),
+             ("Down", "cursor", {"row": 1, "column": 1}), ("Down", "cursor", {"row": 2, "column": 1}),
+             ("Return", "dialog", {"kind": "Folder"}), ("Escape", "dialog", {"kind": "None"}),
+             ("Home", "cursor", {"row": 2, "column": 0}), ("Up", "cursor", {"row": 1, "column": 0}),
+             ("End", "cursor", {"row": 1, "column": 1})]
+    for number, (key, kind, fields) in enumerate(steps, 1):
+        press(desktop, app, key, kind, **fields)
+        time.sleep(0.2)
+        after = test.screenshot(str(number))
+        assert differs(desktop, app, before, after), f"{key} changed nothing on the screen"
+        before = after
+
+
+@check("checks")
 def clipboard(test):
     one, _two = test.small_folders()
     app = test.ready(one, focus=True)
     desktop = test.desktop
-    focus_tree(desktop, app)
     desktop.clipboard_write("before")
-    for _ in range(2):  # Refresh, Copy
-        desktop.key("shift+Tab")
+    desktop.key("Tab")  # from the table to the name of this computer
+    press(desktop, app, "Return", "dialog", kind="OwnDevice")
+    desktop.key("shift+Tab")  # from Done to Copy
     desktop.key("space")
     wait_for("the device ID in the clipboard", lambda: desktop.clipboard_read() == one.id(), 5)
+    press(desktop, app, "Escape", "dialog", kind="None")
 
-    for _ in range(3):  # the device ID, the Add button, the name of a new folder
+    for _ in range(2):  # the table, the button for a new folder
         desktop.key("shift+Tab")
+    press(desktop, app, "Return", "dialog", kind="AddFolder")
     desktop.clipboard_write(UNICODE)
     desktop.key("ctrl+v")
     if LINUX:
@@ -455,7 +616,7 @@ def tray_menu(test):
     one, _two = test.small_folders()
     app = test.ready(one)
     desktop = test.desktop
-    assert "up to date" in desktop.tray_menu() and desktop.tray_property("Title") == "Avoska"
+    assert "Up to date" in desktop.tray_menu() and desktop.tray_property("Title") == "Avoska"
     desktop.choose_in_tray("Pause syncing")
     app.wait("tray", kind="Paused")
     own = one.id()
@@ -531,7 +692,7 @@ def accessibility(test):
     """The window as assistive technology sees it."""
     from gi.repository import GLib
     desktop = test.desktop
-    one, _two = test.small_folders()
+    one, two = test.small_folders()
 
     def set_reader(on):
         desktop.call("org.a11y.Bus", "/org/a11y/bus", "org.freedesktop.DBus.Properties", "Set",
@@ -540,19 +701,52 @@ def accessibility(test):
     def probe(*arguments):
         return json.loads(run(["/usr/bin/python3", str(TOOLS / "atspi_probe.py"), *arguments], desktop.env))
 
+    def focused_by(key):
+        """What the screen reader is told to read after a key."""
+        watch = subprocess.Popen(["/usr/bin/python3", str(TOOLS / "atspi_probe.py"), "watch", "2"], env=desktop.env,
+                                 stdout=subprocess.PIPE, text=True)
+        assert watch.stdout.readline().strip() == "READY"
+        desktop.key(key)
+        events = json.loads(watch.communicate(timeout=20)[0])
+        focused = [event["name"] for event in events if event["type"] == "object:state-changed:focused"
+                   and event["detail"]]
+        test.result.setdefault("focus", []).append([key, focused])
+        return focused
+
     set_reader(True)
     try:
         app = test.ready(one, focus=True)
         elements = {(element["role"], element["name"]): element for element in probe("dump")}
         (test.output / f"{test.name}-tree.json").write_text(json.dumps(list(elements.values()), indent=1))
-        for role, name in (("list box", "Folders"), ("list item", "Family archive"), ("list box", "Files"),
-                           ("list item", "Laptop"), ("button", "Pause syncing"), ("button", "About"),
-                           ("entry", "Name of a new folder"), ("entry", "Device ID")):
+        for role, name in (("table", "Folders and devices"), ("button", "Family archive"), ("button", "Laptop"),
+                           ("button", "Pause syncing"), ("button", "Settings"), ("button", "Add folder"),
+                           ("page tab", "Folders"), ("page tab", "Devices")):
             assert (role, name) in elements, f"no {role} {name!r}"
+        assert elements["button", "Laptop"]["description"] == "Online"
+        assert elements["button", "Family archive"]["description"].startswith("Up to date, ")
+        for name, checked, description in (("Family archive, Laptop", True, "Up to date"),
+                                           ("Local notes, Laptop", False, "Not shared")):
+            cell = elements["check box", name]
+            assert {"checkable", "read_only"} <= set(cell["states"]) and cell["description"] == description, cell
+            assert ("checked" in cell["states"]) == checked, cell
+
+        # On Wayland the window gets the keyboard with the first key, which is focus news of its own.
+        press(desktop, app, "Left", "cursor", row=1, column=0)
+        assert focused_by("Right") == ["Family archive, Laptop"]
+        assert focused_by("Up") == ["Laptop"]
+        press(desktop, app, "Return", "dialog", kind="Device")
+        dialog = {(element["role"], element["name"]): element for element in probe("dump")}
+        assert ("landmark", "Laptop") in dialog, sorted(dialog)
+        assert dialog["entry", "Device ID"]["text"] == two.id()
+        assert dialog["check box", "Family archive"]["description"] == "Up to date"
+        press(desktop, app, "Escape", "dialog", kind="None")
+        assert focused_by("Down") == ["Family archive, Laptop"]
+
+        open_files(desktop, app)
+        elements = {(element["role"], element["name"]): element for element in probe("dump")}
         documents = elements["check box", "Documents"]
         assert {"checkable", "checked", "enabled"} <= set(documents["states"]), documents
         assert documents["description"] == "Level 1"
-        assert elements["entry", "Device ID"]["text"] == one.id()
         assert not {"enabled", "sensitive"} & set(elements["button", "Apply"]["states"]), "Apply is not disabled"
 
         events = probe("act", "readme.txt")
@@ -562,15 +756,7 @@ def accessibility(test):
         assert any(event["type"] == "object:state-changed:enabled" and event["name"] == "Apply" and event["detail"]
                    for event in events), "Apply did not become enabled"
 
-        focus_tree(desktop, app)
-        watch = subprocess.Popen(["/usr/bin/python3", str(TOOLS / "atspi_probe.py"), "watch", "2"], env=desktop.env,
-                                 stdout=subprocess.PIPE, text=True)
-        assert watch.stdout.readline().strip() == "READY"
-        desktop.key("Down")
-        events = json.loads(watch.communicate(timeout=20)[0])
-        focused = [event["name"] for event in events if event["type"] == "object:state-changed:focused"
-                   and event["detail"]]
-        assert focused == ["Photos"], events
+        assert focused_by("Down") == ["Photos"]
         # A gap of the Slint stack on Linux, recorded and not hidden.
         test.result["rows_expose_expandable"] = "expandable" in documents["states"]
     finally:
@@ -579,23 +765,41 @@ def accessibility(test):
 
 @check("checks", lambda kind: not on_linux(kind))
 def native_accessibility(test):
-    """The same on Windows and macOS: names, and the check state of a row."""
+    """The same on Windows and macOS: names, and the check state of a cell and of a file."""
     one, _two = test.small_folders()
-    app = test.ready(one)
-    deadline = time.monotonic() + 30
-    for reads in range(1, 100):
-        elements = native_elements(app, test.desktop.window(app))
-        (test.output / f"{test.name}.json").write_text(json.dumps(elements, indent=1), encoding="utf-8")
-        names = {element["name"]: element for element in elements}
-        missing = {"Family archive", "Documents", "readme.txt", "Pause syncing", "Apply"} - set(names)
-        if not missing or time.monotonic() > deadline:
-            break
-        time.sleep(0.5)
-    test.result["reads"] = reads
-    errors = {element["error"] for element in elements if element.get("error")}
-    assert not missing, f"not found: {missing}; errors of the elements: {errors or None}"
+    app = test.ready(one, focus=True)
+
+    def read(part, *wanted):
+        deadline = time.monotonic() + 30
+        for reads in range(1, 100):
+            elements = native_elements(app, test.desktop.window(app))
+            path = test.output / f"{test.name}-{part}.json"
+            path.write_text(json.dumps(elements, indent=1), encoding="utf-8")
+            # The first of a name: the dialog comes after the window.
+            names = {element["name"]: element for element in reversed(elements)}
+            missing = set(wanted) - set(names)
+            if not missing or time.monotonic() > deadline:
+                break
+            time.sleep(0.5)
+        test.result[f"{part}_reads"] = reads
+        errors = {element["error"] for element in elements if element.get("error")}
+        assert not missing, f"not found: {missing}; errors of the elements: {errors or None}"
+        return names
+
+    def is_checked(element):
+        return str(element["checked"]) in ("On", "1", "true", "True")
+
+    shared, own = "Family archive, Laptop", "Local notes, Laptop"
+    names = read("table", "Family archive", "Laptop", "Pause syncing", "Add folder", shared, own)
+    assert is_checked(names[shared]) and not is_checked(names[own]), (names[shared], names[own])
+    # AccessKit gives Windows the FullDescription property, which the client in PowerShell does not know.
+    test.result["descriptions_read"] = sys.platform == "darwin"
+    if sys.platform == "darwin":
+        assert [names[name]["help"] for name in (shared, own)] == ["Up to date", "Not shared"], names[shared]
+    open_files(test.desktop, app)
+    names = read("dialog", "Documents", "readme.txt", "Refresh the files", "Apply")
     assert names["Apply"]["enabled"] is False, names["Apply"]
-    assert str(names["readme.txt"]["checked"]) in ("On", "1", "true", "True"), names["readme.txt"]
+    assert is_checked(names["readme.txt"]), names["readme.txt"]
 
 
 @check("checks", lambda kind: kind == "win32")
@@ -616,10 +820,9 @@ def folder_dialog(test):
     desktop = test.desktop
     picked = test.dir / "picked"
     picked.mkdir()
-    focus_tree(desktop, app)
-    for _ in range(4):  # Refresh, Copy, the device ID, Add folder
-        desktop.key("shift+Tab")
-    desktop.key("space")
+    desktop.key("shift+Tab")  # from the table to the button for a new folder
+    press(desktop, app, "space", "dialog", kind="AddFolder")
+    desktop.key("Return")  # in the field for the name
     dialog = wait_for("the dialog", lambda: run(
         ["xdotool", "search", "--onlyvisible", "--class", "zenity"], desktop.env, check=False).split())[-1]
     run(["xdotool", "windowactivate", "--sync", dialog], desktop.env)
@@ -734,7 +937,7 @@ def during_sync(test):
     app.wait("ready", port=one.port)
     one.add_folder("big", "Big files", test.dir / "target", [two.id()])
     wait_for("the sync to start", lambda: one.status("big").get("state") == "syncing", 60)
-    app.wait("tree")
+    app.wait("tray", kind="Syncing")
     for phase in ("window", "tray"):
         if phase == "tray":
             test.close_window(app)
@@ -848,6 +1051,7 @@ def big_folder(test):
     if scale and test.desktop.kind == "x11":
         scale["SLINT_FULLSCREEN"] = "1"
     app, mcp = test.mcp_app(one, more_env=scale)
+    mcp.open_files(app, "A tree")
     app.wait("tree", seconds=120)
     def window_pixels():
         from PIL import Image
@@ -862,11 +1066,12 @@ def big_folder(test):
     test.result["start"] = {key: first[key] for key in ("entries", "request_ms")}
     test.result["root"] = load_directory(app, mcp, "Refresh the files", "Default_")
     process = psutil.Process(app.process.pid)
-    test.result["middle"] = load_directory(app, mcp, "d010")
-    test.result["leaf"] = load_directory(app, mcp, "s05")
+    # Two that are in view without scrolling; all have the same number of entries.
+    test.result["middle"] = load_directory(app, mcp, "d002")
+    test.result["leaf"] = load_directory(app, mcp, "s03")
 
     mark = app.mark()
-    mcp.act("Flat")
+    mcp.open_files(app, "Flat")
     app.wait("tree", mark, seconds=120, rows=1)
     test.result["flat"] = load_directory(app, mcp, "all")
     assert test.result["flat"]["entries"] == options.files
