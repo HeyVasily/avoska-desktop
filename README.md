@@ -14,11 +14,19 @@ running already.
 - Shows the files of a folder as a tree with checkboxes. An unchecked item stops syncing on this
   computer: it stays on the disk and on the other devices. If it is changed or deleted on either
   side meanwhile, checking it again can leave a conflict copy or bring back a deleted file.
-- Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can
-  start at login. Resuming starts only what was paused here: a device that you have paused in
-  Syncthing stays paused.
+- Connects devices, your own or somebody else's: by the device ID, by the QR code of this computer
+  that the other side scans, or from the list of devices in the local network. The other side needs
+  only Syncthing. A device that wants to connect appears in the inbox, with a notification once in a
+  run, and nothing is accepted without you: compare the whole ID, because any device can use any
+  name.
+- Declines a request for now, so that the device can ask again, or permanently: then it stays in the
+  list of the declined ones, from which it can still be accepted. Removes devices; the files stay on
+  both sides.
+- Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can start
+  at login. Resuming starts only what was paused here: a device that you have paused in Syncthing
+  stays paused.
 
-Devices are added, and folders shared with them, in Syncthing's own interface.
+Folders are shared with devices in Syncthing's own interface.
 
 The window is in English or Russian and light or dark, as the system is. The arrow keys go through
 the table and its header, Enter opens the folder or the device, and Escape closes it again.
@@ -29,8 +37,9 @@ application says so, and Apply moves the block back to the end. The application 
 your folders itself: it talks to Syncthing over its local REST API. It only looks whether the
 folder has an ignore file that Syncthing did not report.
 
-Which devices were paused here is kept in `state.json` in the configuration directory of the user,
-such as `~/.config/avoska-desktop`. Everything else is in Syncthing.
+Which devices were paused here, and whose they are if you have said so, is kept in `state.json` in
+the configuration directory of the user, such as `~/.config/avoska-desktop`. The names of the owners
+are nowhere else, so other devices do not learn them. Everything else is in Syncthing.
 
 Closing the window leaves the application in the tray. On a desktop without a tray, such as GNOME
 without an extension, the window is minimized instead. Starting the application again always shows
@@ -85,10 +94,11 @@ python3 tools/e2e.py --suite checks
 ```
 
 Some of them prove that a folder controlled through the window syncs with an unmodified Syncthing on
-another device. That device runs the same version as this one and then the last 1.x, both on loopback
-addresses only, and the files on the two sides are compared. `tools/sync_pair.py` has the two devices
-for new checks, `tools/sync_checks.py` the checks with the window. `tools/rest_checks.py` has checks
-without a window of what the application expects from Syncthing; `--session none` runs only them.
+another device, and that the two find together when one of them asks. That device runs the same
+version as this one and then the last 1.x, both on loopback addresses only, and the files on the two
+sides are compared. `tools/sync_pair.py` has the two devices for new checks, `tools/sync_checks.py`
+and `tools/connect_checks.py` the checks with the window. `tools/rest_checks.py` has checks without
+a window of what the application expects from Syncthing; `--session none` runs only them.
 
 On Linux the checks with a window run in their own X11 and Wayland sessions;
 `tools/ci_linux_packages.sh` lists the packages. On Windows and macOS they take over the desktop and

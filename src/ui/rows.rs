@@ -2,9 +2,10 @@
 
 use crate::display;
 use crate::gen_ui::*;
-use crate::state::{AppState, Cell, Device, Folder, Progress, short_id};
+use crate::state::{AppState, Cell, Device, Folder, Progress, Request, short_id};
 use crate::tree::size;
 use slint::{Model, ModelRc, VecModel};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 /// The rows of the table; each keeps its cells in a model of its own, so that a change in one
@@ -13,6 +14,9 @@ use std::rc::Rc;
 pub struct Rows {
     pub folders: Rc<VecModel<FolderRow>>,
     pub devices: Rc<VecModel<DeviceRow>>,
+    pub requests: Rc<VecModel<Peer>>,
+    pub declined: Rc<VecModel<Peer>>,
+    pub nearby: Rc<VecModel<Peer>>,
 }
 
 impl Rows {
@@ -34,6 +38,18 @@ impl Rows {
             FolderRow { dirty: is_dirty(id), cells, ..folder_row(state, id, folder) }
         });
         update_rows(&self.folders, rows.collect());
+        update_rows(&self.requests, peers(state, &state.requests));
+        update_rows(&self.declined, peers(state, &state.declined));
+    }
+
+    /// Shows devices as (ID, address). Returns how many.
+    pub fn update_nearby(&self, devices: &[(String, String)]) -> usize {
+        let row = |(id, address): &(String, String)| Peer {
+            address: address.as_str().into(),
+            ..peer_with_id(id)
+        };
+        update_rows(&self.nearby, devices.iter().map(row).collect());
+        devices.len()
     }
 
     pub fn folder(&self, id: &str) -> Option<usize> {
@@ -43,6 +59,32 @@ impl Rows {
     pub fn device(&self, id: &str) -> Option<usize> {
         self.devices.iter().position(|row| row.id == id)
     }
+}
+
+fn peers(state: &AppState, devices: &BTreeMap<String, Request>) -> Vec<Peer> {
+    let mut rows: Vec<_> = devices.keys().map(|id| peer(state, id)).collect();
+    rows.sort_by_cached_key(|row| (row.name.to_lowercase(), row.id.clone()));
+    rows
+}
+
+/// What is known about a device that has asked, was declined or is in the list.
+pub fn peer(state: &AppState, id: &str) -> Peer {
+    let declined = state.declined.get(id);
+    let said = state.requests.get(id).or(declined);
+    let device = state.devices.get(id);
+    let name = device.map(|it| &it.name).or(said.map(|it| &it.name));
+    Peer {
+        name: name.map_or("", String::as_str).into(),
+        address: said.map_or("", |it| it.address.as_str()).into(),
+        declined: declined.is_some(),
+        introduced_by: device.map_or("", |it| name_of(state, &it.introduced_by)).into(),
+        ..peer_with_id(id)
+    }
+}
+
+fn peer_with_id(id: &str) -> Peer {
+    // Two groups: enough to find it on the other screen, not to compare it.
+    Peer { id: id.into(), short_id: id.get(..15).unwrap_or(id).into(), ..Default::default() }
 }
 
 /// Touches only the rows that differ, so that nothing else is drawn again.
@@ -142,6 +184,8 @@ fn device_row(state: &AppState, (id, device): (&String, &Device)) -> DeviceRow {
         seen: !device.last_seen.is_empty(),
         last_seen: when(&device.last_seen),
         introduced_by: name_of(state, &device.introduced_by).into(),
+        owner: state.owners.get(id).map_or("", String::as_str).into(),
+        accepted: state.accepted.contains(id),
     }
 }
 

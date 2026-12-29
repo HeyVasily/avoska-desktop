@@ -25,6 +25,59 @@ export component Paragraph inherits Text {
     wrap: word-wrap;
 }
 
+export component SubTitle inherits Text {
+    color: Theme.ink;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+export component Note inherits Rectangle {
+    in property <string> text;
+    border-radius: 8px;
+    background: Theme.soft;
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        Paragraph { text: root.text; }
+    }
+}
+
+// The whole ID of a device, to compare or to copy.
+export component IdBox inherits Rectangle {
+    in property <string> id;
+    in property <bool> centered;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: field.has-focus ? Theme.blue : Theme.line;
+    background: Theme.soft;
+
+    public function copy() {
+        field.select-all();
+        field.copy();
+    }
+
+    public function take-focus() {
+        field.focus();
+    }
+
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 14px;
+        field := TextInput {
+            text: root.id;
+            read-only: true;
+            color: Theme.ink;
+            font-size: 14px;
+            // The groups fill two lines.
+            wrap: word-wrap;
+            horizontal-alignment: root.centered ? center : left;
+            accessible-label: @tr("Device ID");
+        }
+    }
+}
+
 export component FocusFrame inherits Rectangle {
     in property <bool> active;
     border-width: 2px;
@@ -82,7 +135,10 @@ export component Btn inherits Pressable {
     in property <image> icon;
     in property <bool> has-icon;
     in property <bool> primary;
-    private property <color> ink: root.primary ? white : Theme.ink;
+    // Ends or removes something
+    in property <bool> danger;
+    private property <color> ink: root.primary ? white : root.danger ? Theme.bad : Theme.ink;
+    private property <color> fill: root.danger ? Theme.danger : Theme.strong;
 
     label: root.text;
     height: Theme.compact ? 35px : 37px;
@@ -90,8 +146,8 @@ export component Btn inherits Pressable {
     horizontal-stretch: 0;
     border-radius: 8px;
     border-width: 1px;
-    border-color: root.primary ? Theme.strong : root.has-hover ? Theme.mark : Theme.edge;
-    background: root.primary ? (root.has-hover ? Theme.strong.brighter(12%) : Theme.strong)
+    border-color: root.primary ? root.fill : root.has-hover ? Theme.mark : Theme.edge;
+    background: root.primary ? (root.has-hover ? root.fill.brighter(12%) : root.fill)
         : root.has-hover ? Theme.hover : Theme.base;
     opacity: root.enabled ? 1 : 0.5;
 
@@ -130,6 +186,8 @@ export component IconBtn inherits Pressable {
     in property <image> icon;
     in property <length> icon-size: 20px;
     in property <color> icon-color: Theme.ink;
+    // Something new is behind it.
+    in property <bool> has-news;
     width: 35px;
     height: 35px;
     border-radius: 8px;
@@ -138,6 +196,14 @@ export component IconBtn inherits Pressable {
         size: root.icon-size;
         source: root.icon;
         colorize: root.icon-color;
+    }
+    if root.has-news: Rectangle {
+        x: 21px;
+        y: 5px;
+        width: 9px;
+        height: 9px;
+        border-radius: 4.5px;
+        background: Theme.news;
     }
     FocusFrame {
         border-radius: root.border-radius;
@@ -217,6 +283,80 @@ export component TabBtn inherits Pressable {
     FocusFrame {
         y: 8px;
         height: parent.height - 16px;
+        active: root.has-focus;
+    }
+}
+
+// One of several pages of a dialog, side by side.
+export component SegmentBtn inherits Pressable {
+    in property <string> text;
+    in property <bool> current;
+    label: root.text;
+    accessible-role: tab;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.current;
+    height: 34px;
+    horizontal-stretch: 1;
+    border-radius: 7px;
+    background: root.current ? Theme.base : root.has-hover ? Theme.hover : transparent;
+    border-width: root.current ? 1px : 0px;
+    border-color: Theme.edge;
+    Label {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        color: root.current ? Theme.blue : Theme.sub;
+    }
+    FocusFrame {
+        border-radius: 7px;
+        active: root.has-focus;
+    }
+}
+
+export component Check inherits Pressable {
+    in property <string> text;
+    in property <bool> checked;
+    label: root.text;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    height: 32px;
+    min-width: content.min-width;
+    horizontal-stretch: 0;
+    border-radius: 6px;
+    background: root.has-hover ? Theme.hover : transparent;
+    opacity: root.enabled ? 1 : 0.5;
+    content := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 9px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 5px;
+                border-width: root.checked ? 0px : 1px;
+                border-color: Theme.mark;
+                background: root.checked ? Theme.strong : Theme.base;
+                if root.checked: Icon {
+                    size: 14px;
+                    source: Icons.check;
+                    colorize: white;
+                }
+            }
+        }
+        Label {
+            text: root.text;
+            font-size: 13px;
+            overflow: clip;
+        }
+    }
+    FocusFrame {
+        border-radius: root.border-radius;
         active: root.has-focus;
     }
 }

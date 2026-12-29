@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
@@ -9,7 +9,7 @@ import { DeviceList } from "lists.slint";
 import { DialogCard, MessageBar } from "dialogs.slint";
 import { Tray } from "tray.slint";
 
-export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
+export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
 
 component Heading inherits Text {
     color: Theme.ink;
@@ -192,6 +192,15 @@ component FolderPage inherits VerticalLayout {
         VerticalLayout {
             alignment: center;
             Btn {
+                text: @tr("Connect device");
+                icon: Icons.plus;
+                has-icon: true;
+                clicked => { Data.open-dialog(DialogKind.connect-near, -1); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
                 text: @tr("Add folder");
                 icon: Icons.plus;
                 has-icon: true;
@@ -251,6 +260,12 @@ component NoFolders inherits VerticalLayout {
         alignment: center;
         spacing: 9px;
         Btn {
+            text: @tr("Connect device");
+            icon: Icons.plus;
+            has-icon: true;
+            clicked => { Data.open-dialog(DialogKind.connect-near, -1); }
+        }
+        Btn {
             text: @tr("Add folder");
             icon: Icons.plus;
             has-icon: true;
@@ -277,6 +292,17 @@ component DevicePage inherits VerticalLayout {
     HorizontalLayout {
         height: 37px;
         Heading { text: @tr("Devices"); }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: @tr("Connect device");
+                icon: Icons.plus;
+                has-icon: true;
+                primary: true;
+                clicked => { Data.open-dialog(DialogKind.connect-near, -1); }
+            }
+        }
     }
     DeviceList {
         vertical-stretch: 1;
@@ -487,6 +513,16 @@ export component AppWindow inherits Window {
                 }
             }
             Rectangle { horizontal-stretch: 1; }
+            if Data.connection == ConnState.connected: VerticalLayout {
+                alignment: center;
+                IconBtn {
+                    icon: Icons.inbox;
+                    label: @tr("Inbox");
+                    description: Strings.request-count(Data.requests.length);
+                    has-news: Data.requests.length > 0;
+                    clicked => { Data.open-dialog(DialogKind.inbox, -1); }
+                }
+            }
             VerticalLayout {
                 alignment: center;
                 IconBtn {

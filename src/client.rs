@@ -110,6 +110,15 @@ impl Client {
         query: &[(&str, &str)],
         timeout: Duration,
     ) -> Result<T, Error> {
+        decode(self.get_body(path, query, timeout)?)
+    }
+
+    fn get_body(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        timeout: Duration,
+    ) -> Result<ureq::Body, Error> {
         let request = self
             .agent
             .get(format!("{}{path}", self.base))
@@ -118,7 +127,7 @@ impl Client {
             .config()
             .timeout_global(Some(timeout))
             .build();
-        decode(checked(request.call())?)
+        checked(request.call())
     }
 
     fn post(
@@ -128,14 +137,15 @@ impl Client {
         body: &serde_json::Value,
         timeout: Duration,
     ) -> Result<ureq::Body, Error> {
-        self.send(self.agent.post(format!("{}{path}", self.base)), query, body, timeout)
+        let request = self.agent.post(format!("{}{path}", self.base));
+        self.send(request, query, &body.to_string(), timeout)
     }
 
     fn send(
         &self,
         request: ureq::RequestBuilder<ureq::typestate::WithBody>,
         query: &[(&str, &str)],
-        body: &serde_json::Value,
+        body: &str,
         timeout: Duration,
     ) -> Result<ureq::Body, Error> {
         let request = request
@@ -145,7 +155,7 @@ impl Client {
             .config()
             .timeout_global(Some(timeout))
             .build();
-        checked(request.send(body.to_string()))
+        checked(request.send(body))
     }
 
     pub fn system_status(&self) -> Result<SystemStatus, Error> {
@@ -172,6 +182,28 @@ impl Client {
     /// Folders that other devices offer, by the ID of the folder.
     pub fn pending_folders(&self) -> Result<BTreeMap<String, PendingFolder>, Error> {
         self.get("/rest/cluster/pending/folders", &[], QUICK)
+    }
+
+    /// Unknown devices that want to connect, by their IDs.
+    pub fn pending_devices(&self) -> Result<BTreeMap<String, PendingDevice>, Error> {
+        self.get("/rest/cluster/pending/devices", &[], QUICK)
+    }
+
+    /// The devices that announce themselves in the local network, by their IDs, and those whose
+    /// addresses Syncthing has looked up.
+    pub fn discovery(&self) -> Result<BTreeMap<String, Discovered>, Error> {
+        self.get("/rest/system/discovery", &[], QUICK)
+    }
+
+    /// The device ID in its usual form, or None when the text is not one.
+    pub fn device_id(&self, text: &str) -> Result<Option<String>, Error> {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            id: Option<String>,
+        }
+        let answer: Answer = self.get("/rest/svc/deviceid", &[("id", text)], QUICK)?;
+        // Syncthing takes no text at all for an ID too.
+        Ok(answer.id.filter(|id| !id.is_empty()))
     }
 
     pub fn folder_status(&self, folder: &str) -> Result<FolderStatus, Error> {
@@ -224,8 +256,15 @@ impl Client {
     }
 
     pub fn folder_exists(&self, id: &str) -> Result<bool, Error> {
-        let path = format!("/rest/config/folders/{id}");
-        match self.get::<serde::de::IgnoredAny>(&path, &[], QUICK) {
+        self.exists(&format!("/rest/config/folders/{id}"))
+    }
+
+    pub fn device_exists(&self, id: &str) -> Result<bool, Error> {
+        self.exists(&format!("/rest/config/devices/{id}"))
+    }
+
+    fn exists(&self, path: &str) -> Result<bool, Error> {
+        match self.get::<serde::de::IgnoredAny>(path, &[], QUICK) {
             Ok(_) => Ok(true),
             Err(Error::Http(404, _)) => Ok(false),
             Err(error) => Err(error),
@@ -240,7 +279,46 @@ impl Client {
 
     pub(crate) fn patch_device(&self, id: &str, change: &serde_json::Value) -> Result<(), Error> {
         let request = self.agent.patch(format!("{}/rest/config/devices/{id}", self.base));
-        self.send(request, &[], change, QUICK).map(drop)
+        self.send(request, &[], &change.to_string(), QUICK).map(drop)
+    }
+
+    pub(crate) fn post_device(&self, device: &serde_json::Value) -> Result<(), Error> {
+        self.post("/rest/config/devices", &[], device, QUICK).map(drop)
+    }
+
+    pub(crate) fn delete_device(&self, id: &str) -> Result<(), Error> {
+        self.delete(&format!("/rest/config/devices/{id}"), &[])
+    }
+
+    pub(crate) fn delete_pending_device(&self, id: &str) -> Result<(), Error> {
+        self.delete("/rest/cluster/pending/devices", &[("device", id)])
+    }
+
+    fn delete(&self, path: &str, query: &[(&str, &str)]) -> Result<(), Error> {
+        let request = self
+            .agent
+            .delete(format!("{}{path}", self.base))
+            .query_pairs(query.iter().copied())
+            .header("X-API-Key", &self.key.0)
+            .config()
+            .timeout_global(Some(QUICK))
+            .build();
+        checked(request.call()).map(drop)
+    }
+
+    /// The whole configuration as Syncthing has written it. There are secrets in it.
+    pub(crate) fn config_text(&self) -> Result<String, Error> {
+        let mut text = String::new();
+        let body = self.get_body("/rest/config", &[], QUICK)?;
+        match body.into_reader().read_to_string(&mut text) {
+            Ok(_) => Ok(text),
+            Err(error) => Err(Error::Unreachable(error.to_string())),
+        }
+    }
+
+    pub(crate) fn put_config(&self, text: &str) -> Result<(), Error> {
+        let request = self.agent.put(format!("{}/rest/config", self.base));
+        self.send(request, &[], text, QUICK).map(drop)
     }
 }
 

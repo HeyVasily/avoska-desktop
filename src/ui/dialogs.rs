@@ -12,12 +12,18 @@ use std::rc::Rc;
 /// The folder or device is kept by its ID, because its row can move or go away.
 #[derive(Clone)]
 pub struct Dialog {
-    kind: DialogKind,
-    subject: String,
+    pub kind: DialogKind,
+    pub subject: String,
+    /// The own ID of the Syncthing at the time when the dialog was opened.
+    pub syncthing: String,
 }
 
 fn is_about_a_folder(kind: DialogKind) -> bool {
     matches!(kind, DialogKind::Folder | DialogKind::Files)
+}
+
+fn is_about_a_device(kind: DialogKind) -> bool {
+    matches!(kind, DialogKind::Device | DialogKind::RemoveDevice)
 }
 
 pub fn connect(ui: &Rc<Ui>, data: &Data) {
@@ -30,7 +36,7 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 }
 
 impl Ui {
-    fn is_open(&self, kind: DialogKind) -> bool {
+    pub fn is_open(&self, kind: DialogKind) -> bool {
         self.dialog.borrow().as_ref().is_some_and(|dialog| dialog.kind == kind)
     }
 
@@ -38,25 +44,35 @@ impl Ui {
     fn open_dialog(&self, kind: DialogKind, row: i32) {
         let subject = if is_about_a_folder(kind) {
             self.rows.folders.row_data(row as usize).map(|row| row.id)
-        } else if kind == DialogKind::Device {
+        } else if is_about_a_device(kind) {
             self.rows.devices.row_data(row as usize).map(|row| row.id)
         } else {
             Some(Default::default())
         };
         let Some(subject) = subject else { return };
+        if kind == DialogKind::RemoveDevice {
+            self.data().set_peer(super::rows::peer(&self.shared.state(), &subject));
+        }
+        self.show_dialog(kind, &subject, row);
+    }
+
+    pub fn show_dialog(&self, kind: DialogKind, subject: &str, row: i32) {
         // The popup first: what is created in it afterwards can take the focus.
         if self.dialog.borrow().is_none() {
             self.window.invoke_show_dialog();
         }
         self.close_files();
-        self.dialog.replace(Some(Dialog { kind, subject: subject.as_str().to_owned() }));
+        let syncthing = self.shared.state().my_id.clone();
+        self.dialog.replace(Some(Dialog { kind, subject: subject.to_owned(), syncthing }));
         let data = self.data();
         data.set_message("".into());
+        data.set_id_problem(Msg::None);
         data.set_subject(row);
         data.set_dialog(kind);
         if kind == DialogKind::Files {
-            self.open_files(&subject);
+            self.open_files(subject);
         }
+        self.follow_nearby();
         statelog::log("dialog", || json!({ "kind": format!("{kind:?}") }));
     }
 
@@ -70,16 +86,22 @@ impl Ui {
         data.set_message("".into());
         data.set_dialog(DialogKind::None);
         data.set_subject(-1);
+        data.set_entered_id("".into());
+        self.follow_nearby();
         statelog::log("dialog", || json!({ "kind": "None" }));
     }
 
     /// Points the open dialog at the row where its subject is now.
     pub fn follow_dialog(&self) {
-        let Some(Dialog { kind, subject }) = self.dialog.borrow().clone() else { return };
+        let Some(Dialog { kind, subject, .. }) = self.dialog.borrow().clone() else { return };
         let (row, gone) = if is_about_a_folder(kind) {
             (self.rows.folder(&subject), Msg::FolderGone)
         } else if kind == DialogKind::Device {
             (self.rows.device(&subject), Msg::DeviceGone)
+        } else if matches!(kind, DialogKind::Request | DialogKind::RemoveDevice) {
+            let gone = if kind == DialogKind::Request { Msg::RequestGone } else { Msg::DeviceGone };
+            // Their row is not used.
+            (self.follow_peer(kind, &subject).then_some(usize::MAX), gone)
         } else {
             return;
         };

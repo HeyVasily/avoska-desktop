@@ -40,6 +40,10 @@ msgid "Folders"
 msgstr "Папки"
 
 #: ui/app.slint
+msgid "Connect device"
+msgstr "Подключить устройство"
+
+#: ui/app.slint
 msgid "Add folder"
 msgstr "Добавить папку"
 
@@ -76,10 +80,14 @@ msgid "Avoska"
 msgstr "Авоська"
 
 #: ui/app.slint ui/dialogs.slint
+msgid "Inbox"
+msgstr "Входящие"
+
+#: ui/app.slint ui/dialogs.slint
 msgid "Settings"
 msgstr "Настройки"
 
-#: ui/matrix.slint ui/dialogs.slint
+#: ui/dialogs.slint ui/matrix.slint
 msgid "Selection not applied"
 msgstr "Выбор не применён"
 
@@ -115,15 +123,119 @@ msgstr "Добавлено через «{}»"
 msgid "Show ID"
 msgstr "Показать код"
 
-#: ui/dialogs.slint
+#: ui/connect.slint ui/controls.slint
 msgid "Device ID"
 msgstr "Код устройства"
 
-#: ui/dialogs.slint
+#: ui/connect.slint
+msgid "Nearby"
+msgstr "Рядом"
+
+#: ui/connect.slint
+msgid "Enter ID"
+msgstr "Ввести код"
+
+#: ui/connect.slint
+msgid "My ID"
+msgstr "Мой код"
+
+#: ui/connect.slint
+msgid "Continue"
+msgstr "Продолжить"
+
+#: ui/connect.slint
+msgid "Name on this computer"
+msgstr "Название на этом компьютере"
+
+#: ui/connect.slint
+msgid "The name that the device has itself"
+msgstr "Как устройство называет себя само"
+
+#: ui/connect.slint
+msgid "Owner, stored only on this computer"
+msgstr "Владелец, виден только на этом компьютере"
+
+#: ui/connect.slint
+msgid "Empty for your own device"
+msgstr "Пусто, если устройство ваше"
+
+#: ui/connect.slint
+msgid "Compare this ID with the one on the other device."
+msgstr "Сверьте этот код с кодом на другом устройстве."
+
+#: ui/connect.slint
+msgid "Device without a name"
+msgstr "Устройство без названия"
+
+#: ui/connect.slint
+msgid "Declined before"
+msgstr "Отклонено раньше"
+
+#: ui/connect.slint
+msgid "Wants to connect"
+msgstr "Хочет подключиться"
+
+#: ui/connect.slint
+msgid "Any device can use any name. Accept it only if this ID is the same on its screen."
+msgstr "Назваться можно как угодно. Принимайте запрос, только если этот код совпадает с кодом на экране устройства."
+
+#: ui/connect.slint
+msgid "The device goes to the declined ones in the inbox. You can accept it from there later."
+msgstr "Устройство попадёт в список отклонённых во входящих. Позже его можно принять оттуда."
+
+#: ui/connect.slint
+msgid "The connection ends, and folders are no longer shared with this device. The files stay on both devices."
+msgstr "Связь прекратится, общий доступ к папкам для этого устройства закончится. Файлы останутся на обоих устройствах."
+
+#: ui/connect.slint
+msgid "{} has added this device and can add it again."
+msgstr "Это устройство добавлено через «{}» и может появиться снова."
+
+#: ui/connect.slint
+msgid "There are no requests. When a device wants to connect to this computer, it appears here."
+msgstr "Запросов нет. Когда устройство захочет подключиться к этому компьютеру, оно появится здесь."
+
+#: ui/connect.slint
+msgid "These devices want to connect to this computer."
+msgstr "Эти устройства хотят подключиться к этому компьютеру."
+
+#: ui/connect.slint
+msgid "Requests"
+msgstr "Запросы"
+
+#: ui/connect.slint
+msgid "Declined"
+msgstr "Отклонённые"
+
+#: ui/connect.slint
+msgid "Decline permanently"
+msgstr "Отклонить насовсем"
+
+#: ui/connect.slint
+msgid "Decline"
+msgstr "Отклонить"
+
+#: ui/connect.slint
+msgid "Back"
+msgstr "Назад"
+
+#: ui/connect.slint
+msgid "The IDs match"
+msgstr "Коды совпадают"
+
+#: ui/connect.slint
+msgid "Accept"
+msgstr "Принять"
+
+#: ui/connect.slint
+msgid "Remove"
+msgstr "Удалить"
+
+#: ui/connect.slint ui/dialogs.slint
 msgid "Copy"
 msgstr "Скопировать"
 
-#: ui/dialogs.slint
+#: ui/connect.slint ui/dialogs.slint
 msgid "Copy device ID"
 msgstr "Скопировать код устройства"
 
@@ -152,6 +264,14 @@ msgid "Files are synced when both devices are online at the same time."
 msgstr "Файлы обновятся, когда оба устройства будут в сети одновременно."
 
 #: ui/dialogs.slint
+msgid "The request is accepted. The device connects by itself."
+msgstr "Запрос принят. Устройство подключится само."
+
+#: ui/dialogs.slint
+msgid "On that device, accept the request from {}. Both devices have to be online."
+msgstr "На том устройстве примите запрос от «{}». Оба устройства должны быть в сети."
+
+#: ui/dialogs.slint
 msgid "There are no folders on this computer yet."
 msgstr "На этом компьютере пока нет папок."
 
@@ -174,10 +294,6 @@ msgstr "Имя каталога"
 #: ui/dialogs.slint
 msgid "Next, choose the directory. It is on this computer only until it is shared with a device."
 msgstr "На следующем шаге выберите каталог. Папка будет только на этом компьютере, пока вы не поделитесь ею с устройством."
-
-#: ui/dialogs.slint
-msgid "Enter this ID on another device to connect it with this computer."
-msgstr "Введите этот код на другом устройстве, чтобы подключить его к этому компьютеру."
 
 #: ui/dialogs.slint
 msgid "Start in the tray when I log in"
@@ -212,6 +328,22 @@ msgid "Add a folder"
 msgstr "Добавить папку"
 
 #: ui/dialogs.slint
+msgid "Connect a device"
+msgstr "Подключить устройство"
+
+#: ui/dialogs.slint
+msgid "Check the device"
+msgstr "Проверьте устройство"
+
+#: ui/dialogs.slint
+msgid "Connection request"
+msgstr "Запрос на подключение"
+
+#: ui/dialogs.slint
+msgid "Remove the device?"
+msgstr "Удалить устройство?"
+
+#: ui/dialogs.slint
 msgid "Refresh"
 msgstr "Обновить"
 
@@ -224,6 +356,10 @@ msgid "Close"
 msgstr "Закрыть"
 
 #: ui/dialogs.slint
+msgid "Remove device"
+msgstr "Удалить устройство"
+
+#: ui/dialogs.slint
 msgid "Discard"
 msgstr "Отменить изменения"
 
@@ -231,7 +367,7 @@ msgstr "Отменить изменения"
 msgid "Apply"
 msgstr "Применить"
 
-#: ui/dialogs.slint
+#: ui/connect.slint ui/dialogs.slint
 msgid "Cancel"
 msgstr "Отмена"
 
@@ -417,6 +553,21 @@ msgid "added by {}"
 msgstr "добавлено через «{}»"
 
 #: ui/strings.slint
+msgid "No requests"
+msgstr "Нет запросов"
+
+#: ui/strings.slint
+msgid "{n} request"
+msgid_plural "{n} requests"
+msgstr[0] "{n} запрос"
+msgstr[1] "{n} запроса"
+msgstr[2] "{n} запросов"
+
+#: ui/strings.slint
+msgid "Not connected yet"
+msgstr "Ещё не подключено"
+
+#: ui/strings.slint
 msgid "Offline"
 msgstr "Не в сети"
 
@@ -425,8 +576,12 @@ msgid "Online"
 msgstr "В сети"
 
 #: ui/strings.slint
-msgid "Not connected yet"
-msgstr "Ещё не подключалось"
+msgid "Connects within a minute"
+msgstr "Подключится в течение минуты"
+
+#: ui/strings.slint
+msgid "Has to accept the request"
+msgstr "Должно принять запрос"
 
 #: ui/strings.slint
 msgid "Last seen {}"
@@ -524,8 +679,8 @@ msgid "They were paused in Syncthing. Resume them there."
 msgstr "Пауза включена в Syncthing. Снять её можно там же."
 
 #: ui/strings.slint
-msgid "Add a device in Syncthing to sync with it."
-msgstr "Для обмена файлами добавьте устройство в Syncthing."
+msgid "Connect a device to sync with it."
+msgstr "Для обмена файлами подключите устройство."
 
 #: ui/strings.slint
 msgid "Connecting to Syncthing"
@@ -558,6 +713,18 @@ msgstr "Ждём другие устройства"
 #: ui/strings.slint
 msgid "A folder has a problem"
 msgstr "Ошибка в одной из папок"
+
+#: ui/strings.slint
+msgid "A device wants to connect"
+msgstr "Устройство хочет подключиться"
+
+#: ui/strings.slint
+msgid "Its ID begins with {}. The request is in the inbox."
+msgstr "Его код начинается с {}. Запрос во входящих."
+
+#: ui/strings.slint
+msgid "It calls itself {0}, its ID begins with {1}. The request is in the inbox."
+msgstr "Оно называет себя «{0}», его код начинается с {1}. Запрос во входящих."
 
 #: ui/strings.slint
 msgid "Syncthing is not reachable"
@@ -696,6 +863,26 @@ msgid "The selection for {} was not applied: the folder was removed, moved or be
 msgstr "Выбор для {} не применён: папка удалена, перемещена или относится к другому Syncthing."
 
 #: ui/strings.slint
+msgid "Another Syncthing is running now. Nothing was changed."
+msgstr "Теперь запущен другой Syncthing. Ничего не изменилось."
+
+#: ui/strings.slint
+msgid "This is not a device ID. It has 8 groups of 7 Latin letters and digits."
+msgstr "Это не код устройства. В нём 8 групп по 7 латинских букв и цифр."
+
+#: ui/strings.slint
+msgid "This is the ID of this computer. Enter the one of the other device."
+msgstr "Это код этого компьютера. Введите код другого устройства."
+
+#: ui/strings.slint
+msgid "This device is in the list already."
+msgstr "Это устройство уже в списке."
+
+#: ui/strings.slint
+msgid "This request is not open any more."
+msgstr "Этого запроса больше нет."
+
+#: ui/strings.slint
 msgid "This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first."
 msgstr "В этой папке есть исключения, добавленные после отметок, поэтому отметки важнее их. «Применить» поставит ваши исключения первыми."
 
@@ -722,3 +909,35 @@ msgstr "Папка на паузе. Выбор сохранён и подейс�
 #: ui/strings.slint
 msgid "The settings of this application cannot be saved: {}"
 msgstr "Не удалось сохранить настройки Авоськи: {}"
+
+#: ui/connect.slint
+msgid "Scan this code on the other device or enter it there. Then its request appears here in the inbox."
+msgstr "Отсканируйте этот код на другом устройстве или введите его там. После этого запрос появится здесь, во входящих."
+
+#: ui/connect.slint
+msgid "QR code with the ID of this computer"
+msgstr "QR-код этого компьютера"
+
+#: ui/connect.slint
+msgid "Found in the local network. Choose a device and compare the ID on both screens."
+msgstr "Найдены в локальной сети. Выберите устройство и сверьте код на обоих экранах."
+
+#: ui/connect.slint
+msgid "Looking for devices in the local network…"
+msgstr "Поиск устройств в локальной сети…"
+
+#: ui/connect.slint
+msgid "No new devices were found in the local network. Syncthing has to run on the other device. You can also enter its ID."
+msgstr "Новых устройств в локальной сети нет. На другом устройстве должен работать Syncthing. Можно также ввести его код."
+
+#: ui/connect.slint
+msgid "Devices nearby"
+msgstr "Устройства рядом"
+
+#: ui/connect.slint
+msgid "Both sides have to confirm the connection. No account is needed."
+msgstr "Для связи нужно подтверждение с обеих сторон. Аккаунт не нужен."
+
+#: ui/connect.slint
+msgid "Open the ID on the other device and enter all eight groups here. In Syncthing it is under Actions, Show ID."
+msgstr "Откройте код на другом устройстве и введите здесь все восемь групп. В Syncthing он в меню «Действия», «Показать ID»."

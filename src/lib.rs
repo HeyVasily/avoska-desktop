@@ -8,6 +8,7 @@ pub mod events;
 pub mod local;
 pub mod locate;
 pub mod problem;
+pub mod qr;
 pub mod selection;
 pub mod shell;
 pub mod state;

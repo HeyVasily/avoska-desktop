@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { DeviceRow } from "types.slint";
+import { DeviceRow, Peer } from "types.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { DeviceIcon, FocusFrame, Icon, Label, Line } from "controls.slint";
@@ -7,6 +7,7 @@ import { DeviceIcon, FocusFrame, Icon, Label, Line } from "controls.slint";
 component DeviceItem inherits Rectangle {
     in property <string> name;
     in property <string> detail;
+    in property <string> owner;
     in property <string> state;
     in property <color> state-color;
     in property <string> state-detail;
@@ -23,7 +24,7 @@ component DeviceItem inherits Rectangle {
     accessible-role: button;
     accessible-label: root.name;
     accessible-description: root.own ? root.detail
-        : root.state + (root.state-detail != "" ? ", " + root.state-detail : "") + ", " + root.end;
+        : (root.owner != "" ? root.owner + ", " : "") + root.state + (root.state-detail != "" ? ", " + root.state-detail : "") + ", " + root.end;
     accessible-item-index: root.index;
     accessible-action-default => { root.opened(); }
     touch := TouchArea {
@@ -156,10 +157,13 @@ export component DeviceList inherits Rectangle {
                     own: parent.own;
                     name: parent.own ? root.own-name : parent.device.name;
                     detail: parent.own ? @tr("This computer")
+                        : self.owner != "" ? self.owner + " · " + parent.device.short-id
                         : parent.device.introduced-by != "" ? @tr("Added by {}", parent.device.introduced-by)
                         : parent.device.short-id;
+                    owner: parent.own ? "" : parent.device.owner;
                     state: parent.own ? "" : Strings.device-state(parent.device);
-                    state-color: !parent.device.connected || parent.device.paused ? Theme.sub
+                    state-color: Strings.is-expected(parent.device) ? Theme.blue
+                        : !parent.device.connected || parent.device.paused ? Theme.sub
                         : parent.device.percent < 100 ? Theme.blue : Theme.green;
                     state-detail: parent.own ? "" : Strings.device-detail(parent.device);
                     end: parent.own ? @tr("Show ID") : Strings.folder-count(parent.device.folders);
@@ -172,6 +176,130 @@ export component DeviceList inherits Rectangle {
                     }
                 }
                 if !self.own: Line {
+                    y: parent.height - 1px;
+                }
+            }
+        }
+    }
+}
+
+component PeerItem inherits Rectangle {
+    in property <Peer> peer;
+    in property <bool> current;
+    in property <int> index;
+    callback opened();
+
+    height: 54px;
+    border-radius: 7px;
+    background: touch.has-hover ? Theme.soft : transparent;
+    accessible-role: button;
+    accessible-label: Strings.peer-name(root.peer);
+    accessible-description: detail.text;
+    accessible-item-index: root.index;
+    accessible-action-default => { root.opened(); }
+    touch := TouchArea {
+        clicked => { root.opened(); }
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 13px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 9px;
+                background: Theme.soft;
+                Icon {
+                    size: 22px;
+                    source: Icons.pc;
+                    colorize: Theme.blue;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            Label {
+                text: Strings.peer-name(root.peer);
+                font-weight: 600;
+            }
+            detail := Label {
+                text: root.peer.name == "" ? root.peer.address
+                    : root.peer.short-id + (root.peer.address != "" ? " · " + root.peer.address : "");
+                font-size: 12.5px;
+                color: Theme.sub;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { source: Icons.right; }
+        }
+    }
+    FocusFrame { active: root.current; }
+}
+
+// Devices that are not connected. One is chosen by its ID, because the rows can change at any time.
+export component PeerList inherits Rectangle {
+    in property <[Peer]> peers;
+    in property <string> label;
+    private property <int> row-now;
+    private property <int> at: clamp(root.row-now, 0, max(0, root.peers.length - 1));
+    callback chosen(string);
+
+    preferred-height: root.peers.length * 54px;
+    min-height: min(root.peers.length, 2) * 54px;
+    vertical-stretch: 1;
+
+    public function take-focus() {
+        scope.focus();
+    }
+
+    function go-to(row: int) {
+        root.row-now = clamp(row, 0, root.peers.length - 1);
+        list.ensure-row-visible(root.row-now, ScrollBehavior.instant);
+    }
+
+    scope := FocusScope {
+        enabled: root.peers.length > 0;
+        accessible-role: AccessibleRole.list;
+        accessible-label: root.label;
+        accessible-orientation: Orientation.vertical;
+        accessible-item-count: root.peers.length;
+        accessible-delegate-focus: root.at;
+        focus-gained(reason) => { Input.focused(reason); }
+        key-pressed(event) => {
+            Input.keyboard = true;
+            if event.text == Key.UpArrow {
+                root.go-to(root.at - 1);
+            } else if event.text == Key.DownArrow {
+                root.go-to(root.at + 1);
+            } else if event.text == Key.Home {
+                root.go-to(0);
+            } else if event.text == Key.End {
+                root.go-to(root.peers.length - 1);
+            } else if event.text == Key.Return || event.text == Key.Space {
+                root.chosen(root.peers[root.at].id);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+        list := ListView {
+            accessible-role: none;
+            for peer[index] in root.peers: PeerItem {
+                width: list.visible-width;
+                peer: peer;
+                index: index;
+                current: scope.has-focus && root.at == index;
+                opened => {
+                    Input.keyboard = false;
+                    root.chosen(peer.id);
+                }
+                if index < root.peers.length - 1: Line {
                     y: parent.height - 1px;
                 }
             }

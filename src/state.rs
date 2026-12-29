@@ -4,7 +4,7 @@
 use crate::client::Session;
 use crate::display;
 pub use crate::gen_ui::{CellState, ConnState, PauseAction, RowState, TrayKind};
-use crate::local::{Local, Paused};
+use crate::local::{Local, Owners, Paused};
 use crate::problem::Problem;
 use crate::types::*;
 use serde::Deserialize;
@@ -94,13 +94,17 @@ impl Folder {
     }
 }
 
+/// Seconds. A device that does not know this one ends the connection after one, and the way there
+/// takes a moment too. A real connection that was as short only looks like that until the next one.
+const REFUSED_AFTER: f64 = 3.0;
+
 #[derive(Debug, Clone, Default)]
 pub struct Device {
     pub name: String,
     pub paused: bool,
     pub connected: bool,
     pub introduced_by: String,
-    /// As Syncthing writes it; nothing when the device was never connected.
+    /// As Syncthing writes it; nothing when the device has never accepted a connection.
     pub last_seen: String,
     /// The answer for each folder that is shared with the device.
     pub completion: BTreeMap<String, Completion>,
@@ -207,6 +211,18 @@ pub struct AppState {
     pub devices: BTreeMap<String, Device>,
     /// Folders that other devices offer, as (folder, device).
     pub offers: BTreeSet<(String, String)>,
+    /// Unknown devices that want to connect, by their IDs.
+    pub requests: BTreeMap<String, Request>,
+    /// Devices whose requests Syncthing refuses, because the user has said so.
+    pub declined: BTreeMap<String, Request>,
+    /// Devices that were connected here after they had asked, so nothing is left to do on them. Only
+    /// for the text about the wait, and only in this run.
+    pub accepted: BTreeSet<String>,
+    /// The requests that the user was told about in this run of the application. An entry stays
+    /// when the request goes away: Syncthing brings a dismissed one back within a minute.
+    pub announced: BTreeSet<String>,
+    /// Whose the devices are; the file of the application has the same.
+    pub owners: Owners,
     /// The devices that this application has paused; see `edit`. The file only mirrors this.
     pub paused_here: Paused,
 }
@@ -224,6 +240,10 @@ impl AppState {
             self.folders.clear();
             self.devices.clear();
             self.offers.clear();
+            self.requests.clear();
+            self.declined.clear();
+            self.accepted.clear();
+            self.announced.clear();
         }
     }
 
@@ -247,6 +267,9 @@ impl AppState {
                 .collect();
             self.folders.insert(folder.id, entry);
         }
+        let ignored = config.ignored_devices.into_iter();
+        self.declined =
+            ignored.map(|it| (it.device_id, Request::new(&it.name, &it.address))).collect();
         let mut old = std::mem::take(&mut self.devices);
         for device in config.devices {
             let id = device.device_id;
@@ -309,10 +332,15 @@ impl AppState {
         statistics: &BTreeMap<String, DeviceStatistics>,
     ) {
         for (id, device) in &mut self.devices {
-            device.connected = connections.get(id).is_some_and(|found| found.connected);
-            let seen = statistics.get(id).map_or("", |it| it.last_seen.as_str());
+            device.connected = connections.get(id).is_some_and(Connection::is_accepted);
+            let statistics = statistics.get(id);
+            let seen = statistics.map_or("", |it| it.last_seen.as_str());
             // The start of the Unix time, in any time zone, stands for never.
             let never = seen.starts_with("1970-01-01") || seen.starts_with("1969-12-31");
+            let duration = statistics.and_then(|it| it.last_duration);
+            let refused = duration.is_some_and(|it| it < REFUSED_AFTER);
+            // It is only told its name by a device that has accepted it.
+            let never = never || refused || device.name == short_id(id);
             device.last_seen = if never { String::new() } else { seen.to_owned() };
         }
     }
@@ -322,6 +350,31 @@ impl AppState {
             it.offered_by.into_keys().map(move |device| (folder.clone(), device))
         };
         self.offers = pending.into_iter().flat_map(pairs).collect();
+    }
+
+    pub fn set_requests(&mut self, pending: BTreeMap<String, PendingDevice>) {
+        let pending = pending.into_iter();
+        self.requests = pending.map(|(id, it)| (id, Request::new(&it.name, &it.address))).collect();
+    }
+
+    /// The requests that the user was not told about yet. From now on he was.
+    pub fn new_requests(&mut self) -> Vec<(String, Request)> {
+        let new = self.requests.iter().filter(|(id, _)| !self.announced.contains(*id));
+        let new: Vec<_> = new.map(|(id, it)| (id.clone(), it.clone())).collect();
+        self.announced.extend(new.iter().map(|(id, _)| id.clone()));
+        new
+    }
+
+    /// The devices of an answer about the local network that could be connected, with an address.
+    pub fn nearby(&self, found: &BTreeMap<String, Discovered>) -> Vec<(String, String)> {
+        let is_new = |id: &String| *id != self.my_id && !self.devices.contains_key(id);
+        let address = |it: &Discovered| {
+            // Without the protocol: most have one address for each.
+            let first = it.addresses.first().map_or("", String::as_str);
+            display::line(first.split_once("://").map_or(first, |(_, address)| address))
+        };
+        let new = found.iter().filter(|(id, _)| is_new(id));
+        new.map(|(id, it)| (id.clone(), address(it))).collect()
     }
 
     fn folder_changed(folder: &mut Folder) -> Effect {
@@ -342,7 +395,7 @@ impl AppState {
         let text = |key: &str| event.data[key].as_str().unwrap_or_default();
         match event.kind.as_str() {
             "ConfigSaved" | "DevicePaused" | "DeviceResumed" => return Effect::ReloadConfig,
-            "PendingFoldersChanged" => return Effect::ReloadPending,
+            "PendingFoldersChanged" | "PendingDevicesChanged" => return Effect::ReloadPending,
             "StateChanged" => {
                 if let Some(folder) = self.folders.get_mut(text("folder")) {
                     folder.status.state = text("to").to_owned();
@@ -378,7 +431,19 @@ impl AppState {
             }
             "DeviceConnected" | "DeviceDisconnected" => {
                 if let Some(device) = self.devices.get_mut(text("id")) {
-                    device.connected = event.kind == "DeviceConnected";
+                    let was_connected = device.connected;
+                    // A device that does not know this one gives no name and hangs up. If it only
+                    // has none, the next event comes.
+                    device.connected = event.kind == "DeviceConnected"
+                        && (was_connected || event.data["deviceName"] != "");
+                    if device.connected || was_connected {
+                        device.last_seen = event.time.clone();
+                    }
+                }
+            }
+            "ClusterConfigReceived" => {
+                if let Some(device) = self.devices.get_mut(text("device")) {
+                    device.connected = true;
                     device.last_seen = event.time.clone();
                 }
             }
@@ -389,7 +454,7 @@ impl AppState {
 
     // What the window and the tray show
 
-    /// Rows and columns: by name, and those with one name always in the same order.
+    /// Rows and columns: devices by owner, then by name, and those with one name always in the same order.
     pub fn sorted_folders(&self) -> Vec<(&String, &Folder)> {
         let mut folders: Vec<_> = self.folders.iter().collect();
         folders.sort_by_cached_key(|(id, folder)| (folder.label.to_lowercase(), *id));
@@ -398,7 +463,11 @@ impl AppState {
 
     pub fn sorted_devices(&self) -> Vec<(&String, &Device)> {
         let mut devices: Vec<_> = self.devices.iter().collect();
-        devices.sort_by_cached_key(|(id, device)| (device.name.to_lowercase(), *id));
+        devices.sort_by_cached_key(|(id, device)| {
+            // Those without an owner first: they are the own ones.
+            let owner = self.owners.get(*id).map(|owner| owner.to_lowercase());
+            (owner, device.name.to_lowercase(), *id)
+        });
         devices
     }
 
@@ -518,6 +587,20 @@ impl AppState {
     }
 }
 
+/// A device that is not connected and what it says about itself, made safe to show. The name can be
+/// empty, and any device can take any name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Request {
+    pub name: String,
+    pub address: String,
+}
+
+impl Request {
+    fn new(name: &str, address: &str) -> Self {
+        Self { name: display::line(name).trim().to_owned(), address: display::line(address) }
+    }
+}
+
 /// The first group of a device ID.
 pub fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
@@ -542,7 +625,11 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(local: Local) -> Self {
-        let state = AppState { paused_here: local.paused().clone(), ..Default::default() };
+        let state = AppState {
+            paused_here: local.paused().clone(),
+            owners: local.owners().clone(),
+            ..Default::default()
+        };
         Self { state: Mutex::new(state), local: Mutex::new(local), ..Default::default() }
     }
 
@@ -637,6 +724,51 @@ mod tests {
     fn names_from_other_devices_stay_on_one_line() {
         assert_eq!(shown(" two\nlines\u{7} ", "id"), "two lines");
         assert_eq!(shown("\n", "i\u{202e}d"), "id");
+    }
+
+    #[test]
+    fn a_request_is_new_once_even_when_it_comes_back() {
+        let mut state = state();
+        let set = |state: &mut AppState, ids: &[&str]| {
+            let pending = ids.iter().map(|id| ((*id).to_owned(), PendingDevice::default()));
+            state.set_requests(pending.collect());
+            let new = state.new_requests();
+            new.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+        };
+        assert_eq!(set(&mut state, &["A"]), ["A"]);
+        assert_eq!(set(&mut state, &["A", "B"]), ["B"]);
+        assert!(set(&mut state, &[]).is_empty());
+        assert!(set(&mut state, &["A", "B"]).is_empty());
+        let pending = event("PendingDevicesChanged", json!({"removed": []}));
+        assert_eq!(state.apply(&pending), Effect::ReloadPending);
+    }
+
+    #[test]
+    fn nearby_devices_are_those_that_can_be_connected() {
+        let state = state();
+        let answer = json!({
+            "ME": {"addresses": ["tcp://192.0.2.1:22000"]},
+            "OTHER12-X": {"addresses": ["tcp://192.0.2.2:22000"]},
+            "NEW": {"addresses": ["quic://192.0.2.3:22000", "tcp://192.0.2.3:22000"], "x": 1},
+            "SILENT": {"addresses": null},
+            "ODD": {"addresses": ["no\nprotocol"]},
+        });
+        let found = serde_json::from_value(answer).unwrap();
+        let expected = [("NEW", "192.0.2.3:22000"), ("ODD", "no protocol"), ("SILENT", "")];
+        let nearby = state.nearby(&found);
+        let nearby: Vec<_> = nearby.iter().map(|(id, it)| (id.as_str(), it.as_str())).collect();
+        assert_eq!(nearby, expected);
+    }
+
+    #[test]
+    fn devices_are_sorted_by_owner_and_then_by_name() {
+        let mut state = AppState::default();
+        let device = |id: &str, name: &str| json!({"deviceID": id, "name": name});
+        let devices = [device("1", "b"), device("2", "A"), device("3", "c"), device("4", "a")];
+        state.set_config(serde_json::from_value(json!({ "devices": devices })).unwrap());
+        state.owners = [("2", "mark"), ("4", "Anna")].map(|(id, it)| (id.into(), it.into())).into();
+        let order: Vec<_> = state.sorted_devices().iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(order, ["1", "3", "4", "2"]);
     }
 
     #[test]
@@ -779,6 +911,48 @@ mod tests {
         assert!(state.devices["OTHER12-X"].completion.is_empty(), "it is not shared any more");
     }
 
+    /// What Syncthing reports while the other device has not accepted this one.
+    #[test]
+    fn a_refused_connection_is_none() {
+        let mut state = state();
+        let other = |state: &AppState| {
+            let device = &state.devices["OTHER12-X"];
+            (device.connected, device.last_seen.clone())
+        };
+        let connected =
+            |name: &str| event("DeviceConnected", json!({"id": "OTHER12-X", "deviceName": name}));
+        state.apply(&connected(""));
+        assert_eq!(other(&state), (false, String::new()));
+        connect(&mut state, "DeviceDisconnected");
+        assert_eq!(other(&state), (false, String::new()));
+
+        let now = "2026-01-02T03:04:05Z";
+        for (name, bytes, duration, expected) in [
+            ("Name", 0, 1.5, (false, "")),
+            ("Name", 6, 1.5, (true, "")),
+            ("Name", 0, 60.0, (false, now)),
+            // Its own name has never come.
+            ("OTHER12", 0, 60.0, (false, "")),
+        ] {
+            state.devices.get_mut("OTHER12-X").unwrap().name = name.into();
+            let connection = json!({"OTHER12-X": {"connected": true, "inBytesTotal": bytes}});
+            let statistics =
+                json!({"OTHER12-X": {"lastSeen": now, "lastConnectionDurationS": duration}});
+            let connections = serde_json::from_value(connection).unwrap();
+            state.set_connections(&connections, &serde_json::from_value(statistics).unwrap());
+            assert_eq!(other(&state), (expected.0, expected.1.into()), "{name} {bytes} {duration}");
+        }
+
+        // Accepted: it gives its name, or it has none and tells what it shares.
+        let shares = event("ClusterConfigReceived", json!({"device": "OTHER12-X"}));
+        for accepted in [connected("other"), shares] {
+            state.apply(&accepted);
+            assert_eq!(other(&state), (true, "2026-01-02".into()));
+            connect(&mut state, "DeviceDisconnected");
+            assert!(!other(&state).0);
+        }
+    }
+
     #[test]
     fn progress_is_100_only_when_nothing_is_left() {
         let percent = |global, bytes, items| Progress { global, bytes, items }.percent();
@@ -808,6 +982,7 @@ mod tests {
         for (seen, expected) in
             [("1970-01-01T01:00:00+01:00", ""), ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z")]
         {
+            state.devices.get_mut("OTHER12-X").unwrap().name = "Name".into();
             let statistics = json!({"OTHER12-X": {"lastSeen": seen}});
             let statistics = serde_json::from_value(statistics).unwrap();
             state.set_connections(&BTreeMap::new(), &statistics);

@@ -21,6 +21,9 @@ export global Theme {
     out property <color> green: root.dark ? #62d5a5 : #107552;
     out property <color> dot: root.dark ? #54d9ac : #17ab73;
     out property <color> bad: root.dark ? #ff9696 : #b03131;
+    out property <color> danger: #b8322f;
+    // A dot on something new.
+    out property <color> news: #f06a3f;
     out property <color> amber: root.dark ? #ffbd66 : #945100;
     out property <color> mark: root.dark ? #8192a9 : #74849b;
     out property <color> sky: root.dark ? #203956 : #e5f1ff;
@@ -61,6 +64,7 @@ export global Icons {
     out property <image> copy: @image-url("icons/copy.svg");
     out property <image> folder: @image-url("icons/folder.svg");
     out property <image> file: @image-url("icons/file.svg");
+    out property <image> inbox: @image-url("icons/inbox.svg");
     out property <image> wifi: @image-url("icons/wifi.svg");
 
     // Six colours tell folders apart; Syncthing knows nothing about what a folder is for.

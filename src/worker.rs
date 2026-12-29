@@ -3,12 +3,14 @@
 //! commands, so that all changes of the configuration wait for each other.
 
 use crate::client::{Client, Session};
+use crate::edit::DeviceChange;
 use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
 use crate::state::Shared;
-use crate::types::{BrowseEntry, FolderConfig, Ignores, Traffic};
+use crate::types::{BrowseEntry, Discovered, FolderConfig, Ignores, Traffic};
 use crate::{edit, shell, statelog};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
@@ -20,6 +22,14 @@ pub struct FolderRef {
     pub syncthing: String,
     pub id: String,
     pub path: String,
+}
+
+/// A device as the user sees it, whether it is connected or not.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceRef {
+    /// The own ID of the Syncthing.
+    pub syncthing: String,
+    pub id: String,
 }
 
 pub enum FileCommand {
@@ -49,6 +59,16 @@ pub enum Command {
         label: String,
         path: String,
     },
+    /// Which devices are in the local network.
+    FindNearby,
+    /// Whether the text is the ID of a device.
+    CheckId {
+        text: String,
+    },
+    ChangeDevice {
+        device: DeviceRef,
+        change: DeviceChange,
+    },
     ReadAutostart,
     SetAutostart(bool),
     Notify {
@@ -72,6 +92,18 @@ pub enum Reply {
         folder: FolderRef,
         selection: Selection,
         error: Option<Problem>,
+    },
+    /// Nothing when Syncthing did not answer.
+    Nearby(Option<BTreeMap<String, Discovered>>),
+    IdChecked {
+        text: String,
+        id: Result<String, Problem>,
+    },
+    /// The state is up to date.
+    DeviceChanged {
+        id: String,
+        change: DeviceChange,
+        done: Result<(), Problem>,
     },
     /// The outcome of Pause or Resume. The state is up to date.
     Paused(Result<(), Problem>),
@@ -158,6 +190,18 @@ pub fn run(
                 let change = |session: &Session| edit::add_folder(session, &label, &path);
                 reply(Reply::FolderAdded(edited(&shared, change)));
             }
+            Command::FindNearby => {
+                let answer = shared.client().and_then(|it| it.discovery().ok());
+                reply(Reply::Nearby(answer));
+            }
+            Command::CheckId { text } => {
+                let id = check_id(&shared, &text);
+                reply(Reply::IdChecked { text, id });
+            }
+            Command::ChangeDevice { device, change } => {
+                let done = change_device(&shared, &device, &change);
+                reply(Reply::DeviceChanged { id: device.id, change, done });
+            }
             Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
             Command::SetAutostart(on) => {
                 reply(Reply::Autostart(system(shell::set_autostart(app_name, on))))
@@ -165,6 +209,27 @@ pub fn run(
             Command::Notify { title, text } => shell::notify(title, text),
         }
     }
+}
+
+/// The ID in its usual form.
+fn check_id(shared: &Shared, text: &str) -> Result<String, Problem> {
+    let text: String = text.chars().filter(|it| !it.is_whitespace()).collect();
+    // The longest form has 63 characters.
+    let id = if text.len() > 100 { None } else { session(shared)?.device_id(&text)? };
+    id.ok_or_else(|| Msg::NotADeviceId.into())
+}
+
+/// Changes a device and loads everything about devices again, also after a failure.
+fn change_device(
+    shared: &Shared,
+    device: &DeviceRef,
+    change: &DeviceChange,
+) -> Result<(), Problem> {
+    let session = session(shared)?;
+    let done = edit::change_device(shared, &session, device, change);
+    let loaded =
+        edit::load_config(shared, &session).and_then(|_| edit::load_requests(shared, &session));
+    done.and(loaded.map_err(Problem::from))
 }
 
 fn system<T>(done: Result<T, String>) -> Result<T, Problem> {

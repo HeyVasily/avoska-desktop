@@ -4,7 +4,7 @@ use crate::client::{Client, Error, Session};
 use crate::edit;
 use crate::locate::{Located, Locator};
 use crate::problem::{Msg, Problem};
-use crate::state::{ConnState, Effect, Failure, Shared, TrayState};
+use crate::state::{ConnState, Effect, Failure, Request, Shared, TrayState};
 use crate::statelog;
 use crate::types::{Event, SystemVersion};
 use serde_json::json;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 /// One fixed list: every different list is a separate buffer in Syncthing until it exits.
 const MASK: &str = "StateChanged,FolderSummary,FolderCompletion,FolderErrors,FolderPaused,\
     FolderResumed,DeviceConnected,DeviceDisconnected,DevicePaused,DeviceResumed,ConfigSaved,\
+    ClusterConfigReceived,\
     PendingDevicesChanged,PendingFoldersChanged";
 const POLL: Duration = Duration::from_secs(60);
 const PUSH_INTERVAL: Duration = Duration::from_secs(1);
@@ -55,6 +56,11 @@ pub enum Notice {
     Changed,
     Tray(TrayState),
     Failed(Failure),
+    /// A device wants to connect, for the first time in this run.
+    Asked {
+        id: String,
+        request: Request,
+    },
     Unreachable(Problem),
     /// The file of the application cannot be saved.
     NotSaved(Problem),
@@ -230,7 +236,7 @@ impl Watcher {
             state.version = version;
         }
         self.load_config(&session, true)?;
-        self.load_offers(&session)?;
+        self.load_requests(&session)?;
         self.shared.set_client(Some(session.clone()));
         let mut state = self.shared.state();
         state.conn = ConnState::Connected;
@@ -273,9 +279,13 @@ impl Watcher {
         Ok(())
     }
 
-    fn load_offers(&self, client: &Client) -> Result<(), Error> {
-        let pending = client.pending_folders()?;
-        self.shared.state().set_offers(pending);
+    fn load_requests(&self, client: &Session) -> Result<(), Error> {
+        edit::load_requests(&self.shared, client)?;
+        let new = self.shared.state().new_requests();
+        for (id, request) in new {
+            statelog::log("asked", || json!({ "device": id }));
+            (self.notify)(Notice::Asked { id, request });
+        }
         Ok(())
     }
 
@@ -301,21 +311,21 @@ impl Watcher {
                     Err(error) => return Some(error),
                 }
             }
-            let (mut reload, mut offers) = (false, false);
+            let (mut reload, mut requests) = (false, false);
             for event in &events {
                 if !cursor.advance(event) {
                     return None;
                 }
                 let effect = self.shared.state().apply(event);
                 reload |= effect == Effect::ReloadConfig;
-                offers |= effect == Effect::ReloadPending;
+                requests |= effect == Effect::ReloadPending;
                 self.report(effect);
                 log_event(event);
             }
             if reload && let Err(error) = self.load_config(client, false) {
                 return Some(error);
             }
-            if offers && let Err(error) = self.load_offers(client) {
+            if requests && let Err(error) = self.load_requests(client) {
                 return Some(error);
             }
             let changed = pending || !events.is_empty();

@@ -49,7 +49,25 @@ export enum PauseAction { none, pause, resume }
 
 export enum TrayKind { offline, idle, waiting, syncing, paused, error }
 
-export enum DialogKind { none, folder, device, files, add-folder, own-device, settings }
+export enum DialogKind {
+    none,
+    folder,
+    device,
+    files,
+    add-folder,
+    own-device,
+    settings,
+    // The pages of one dialog
+    connect-near,
+    connect-code,
+    connect-mine,
+    // A device that was found or whose ID was entered
+    verify,
+    inbox,
+    // A device that wants to connect, or was declined before
+    request,
+    remove-device,
+}
 
 export enum TreeNote { none, failed, unusable-name, not-elsewhere }
 
@@ -85,6 +103,11 @@ export enum Msg {
     path-not-text,
     path-overlaps,
     folder-replaced,
+    another-syncthing,
+    not-a-device-id,
+    own-device-id,
+    device-known,
+    request-gone,
     local-file,
     system,
     // About the file tree
@@ -161,6 +184,22 @@ export struct DeviceRow {
     waiting: bool,
     seen: bool,
     last-seen: When,
+    introduced-by: string,
+    // Whose it is, if the user has said so.
+    owner: string,
+    // It has asked for the connection itself.
+    accepted: bool,
+}
+
+// A device that can be connected, or the one that a dialog is about.
+export struct Peer {
+    id: string,
+    // Two groups of the ID
+    short-id: string,
+    // Empty when the device has not said any
+    name: string,
+    address: string,
+    declined: bool,
     introduced-by: string,
 }
 

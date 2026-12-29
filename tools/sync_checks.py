@@ -269,11 +269,16 @@ def look_at_everything(pair):
     for device in config["devices"]:
         own = device["deviceID"] == pair.ids[0]
         mcp.open_dialog(app, device["name"], "OwnDevice" if own else "Device")
+        if not own:
+            mcp.open_dialog(app, "Remove device", "RemoveDevice")
         mcp.close_dialog(app)
     mcp.click("Folders")
-    for label, kind in (("Add folder", "AddFolder"), ("Settings", "Settings")):
+    for label, kind in (("Add folder", "AddFolder"), ("Settings", "Settings"), ("Inbox", "Inbox")):
         mcp.open_dialog(app, label, kind)
         mcp.close_dialog(app)
+    for label, kind in (("Connect device", "ConnectNear"), ("Enter ID", "ConnectCode"), ("My ID", "ConnectMine")):
+        mcp.open_dialog(app, label, kind)
+    mcp.close_dialog(app)
 
 
 @sync_check
@@ -302,7 +307,8 @@ def table_shows_every_state(test, version):
         properties = mcp.expect(f"{folder}, {device}", description=description, checked=checked)
         assert properties["accessibleReadOnly"], properties
 
-    for device, state in (("Laptop", "Online"), ("Старый NAS", "Offline"), ("Vault", "Offline"), ("Phone", "Paused")):
+    for device, state in (("Laptop", "Online"), ("Старый NAS", "Not connected yet"),
+                          ("Vault", "Not connected yet"), ("Phone", "Paused")):
         row(device, state)
     row("Folder shared", "Up to date, 4 B · 1 file")
     cell("Folder shared", "Laptop", "Up to date")
