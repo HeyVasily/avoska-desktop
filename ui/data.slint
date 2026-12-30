@@ -1,4 +1,4 @@
-import { Banner, ConnState, DeviceRow, DialogKind, FolderRow, Msg, PauseAction, Peer, Size, TreeRow } from "types.slint";
+import { Banner, CellLock, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Msg, PauseAction, Peer, Size, TreeRow } from "types.slint";
 
 // What Rust shows in the window, and what the window asks of Rust.
 export global Data {
@@ -23,24 +23,34 @@ export global Data {
     // The folder or the device that the dialog is about; Rust keeps it when the rows move.
     in property <DialogKind> dialog;
     in property <int> subject: -1;
+    // The place and the mode of a folder that is added or accepted
+    in-out property <string> new-folder-path;
     in-out property <string> new-folder-name;
-    in property <bool> adding;
+    in-out property <FolderMode> new-folder-mode;
+    // The dialog of the system is open.
+    in property <bool> picking;
+    // About the offer of the dialog: the path of the folder if it is here already.
+    in property <string> offer-here;
+    in property <bool> offer-encrypted;
+    in property <CellLock> offer-lock;
+    in property <string> share-introduced-by;
 
-    // Devices that want to connect, and those that were declined
+    // Devices that want to connect or offer a folder, and those that were declined
     in property <[Peer]> requests;
     in property <[Peer]> declined;
     in property <[Peer]> nearby;
     // There was an answer about the local network.
     in property <bool> nearby-known;
     in property <image> own-qr;
-    // The device of the dialogs verify, request and remove-device, also when it is in no list.
+    // The device of the dialogs about one that is in no list, and of those about a share or an offer.
     in property <Peer> peer;
     in-out property <string> entered-id;
     in-out property <Msg> id-problem;
     in-out property <string> peer-name;
     in-out property <string> peer-owner;
+    // The checkbox about what comes later, in the dialogs that decline or stop something
     in-out property <bool> decline-forever;
-    // A change of a device is under way.
+    // A change of a device or a folder is under way.
     in property <bool> changing;
 
     in property <[TreeRow]> tree;
@@ -70,6 +80,16 @@ export global Data {
     callback pause(PauseAction);
     callback retry();
     callback pick-folder();
+    // By their rows
+    callback toggle-share(int, int);
+    callback set-mode(FolderMode);
+    // The folder and the device, and whether it is a declined one
+    callback open-offer(string, string, bool);
+    callback decline-offer();
+    // Adds the folder of the dialog or accepts it.
+    callback save-folder();
+    // Yes to the question of the dialog
+    callback confirm();
     callback autostart-toggled(bool);
 
     callback tree-toggle-expand(int);

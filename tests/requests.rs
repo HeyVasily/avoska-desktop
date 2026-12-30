@@ -1,12 +1,15 @@
 //! What happens between two requests, against a pretended Syncthing that the tests can stop there.
 
 use avoska_desktop::client::{ApiKey, Client, Endpoint, Session};
-use avoska_desktop::edit::{self, DeviceChange, Origin};
+use avoska_desktop::edit::{self, Answer, DeviceChange, FolderChange, NewFolder, Origin};
+use avoska_desktop::gen_ui::FolderMode;
 use avoska_desktop::local::Local;
 use avoska_desktop::problem::Msg;
 use avoska_desktop::selection::Rules;
-use avoska_desktop::state::Shared;
-use avoska_desktop::worker::{self, Command, DeviceRef, FileCommand, FolderRef, Reply, apply};
+use avoska_desktop::state::{Offer, Shared};
+use avoska_desktop::worker::{
+    self, Command, DeviceRef, FileCommand, FolderRef, OfferRef, Reply, apply,
+};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -70,6 +73,20 @@ fn answer(
     });
     let text = if !done {
         "refused".to_owned()
+    } else if target == "GET /rest/cluster/pending/folders" && !config["offers"].is_null() {
+        config["offers"].to_string()
+    } else if target == "GET /rest/config/folders" {
+        config["folders"].to_string()
+    } else if target == "POST /rest/config/folders" {
+        let new = serde_json::from_slice(&body).unwrap();
+        config["folders"].as_array_mut().unwrap().push(new);
+        String::new()
+    } else if target == "PATCH /rest/config/folders/f" {
+        let change: Value = serde_json::from_slice(&body).unwrap();
+        for (key, value) in change.as_object().unwrap() {
+            config["folders"][0][key] = value.clone();
+        }
+        String::new()
     } else if shown.is_some() || target.starts_with("GET /rest/cluster/pending/") {
         "{}".to_owned()
     } else if target == "POST /rest/config/devices" {
@@ -313,4 +330,89 @@ fn a_device_is_only_changed_in_the_syncthing_where_it_was_seen() {
     assert_eq!(done, Err(Msg::RequestGone));
     let requests = fake.requests.lock().unwrap();
     assert!(requests.iter().all(|it| it.starts_with("GET ")), "{requests:?}");
+}
+
+fn shares(ids: &[&str]) -> Value {
+    ids.iter().map(|id| json!({ "deviceID": id })).collect()
+}
+
+/// Changes the folder `f` at `/one`.
+fn change_folder(fake: &Fake, change: FolderChange) -> (Result<Option<Msg>, Msg>, Arc<Shared>) {
+    let (shared, _dir) = shared(json!({}));
+    shared.set_client(Some(fake.session.clone()));
+    let (commands, commands_rx) = mpsc::channel();
+    let (replies, replies_rx) = mpsc::channel();
+    commands.send(Command::ChangeFolder { folder: folder().1, change }).unwrap();
+    drop(commands);
+    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    let Reply::FolderChanged { done, .. } = replies_rx.try_recv().unwrap() else {
+        panic!("no answer")
+    };
+    (done.map(|after| after.map(|it| it.what)).map_err(|it| it.what), shared)
+}
+
+fn shared_folder(with: &[&str]) -> Value {
+    let mut config = devices(false);
+    config["folders"] = json!([{ "id": "f", "path": "/one", "devices": shares(with) }]);
+    config
+}
+
+#[test]
+fn what_comes_after_a_change_of_a_folder_is_not_a_failure_of_it() {
+    // The end of the sharing is done when Syncthing does not take the second part.
+    let refuses = |request: &str, _: &mut Value| request != "PATCH /rest/config/devices/A";
+    let fake_one = fake(shared_folder(&["ONE", "A", "B"]), Box::new(refuses));
+    let stop = FolderChange::Stop { device: "A".into(), ignore: true };
+    let (done, shared) = change_folder(&fake_one, stop);
+    assert_eq!(done, Ok(Some(Msg::StoppedNotIgnored)));
+    assert_eq!(fake_one.config.lock().unwrap()["folders"][0]["devices"], shares(&["ONE", "B"]));
+    assert_eq!(shared.state().folders["f"].shares.keys().collect::<Vec<_>>(), ["B"]);
+
+    // Syncthing goes away right after the change.
+    let mut changed = false;
+    let goes_away = move |request: &str, _: &mut Value| {
+        changed |= request == "PATCH /rest/config/folders/f";
+        !changed || request == "PATCH /rest/config/folders/f"
+    };
+    let fake_two = fake(shared_folder(&["ONE"]), Box::new(goes_away));
+    let share = FolderChange::Share { device: "A".into() };
+    assert_eq!(change_folder(&fake_two, share).0, Ok(Some(Msg::DoneNotLoaded)));
+}
+
+#[test]
+fn a_folder_that_appears_before_it_is_accepted_is_not_replaced() {
+    let mut config = devices(false);
+    config["folders"] = json!([]);
+    config["offers"] = json!({ "f": { "offeredBy": { "A": { "label": "Files" } } } });
+    let appears = |request: &str, config: &mut Value| {
+        if request == "GET /rest/cluster/pending/folders" {
+            config["folders"] = json!([{ "id": "f", "path": "/one", "devices": [] }]);
+        }
+        true
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let offer = OfferRef {
+        device: DeviceRef { syncthing: "ONE".into(), id: "A".into() },
+        folder: "f".into(),
+        offer: Offer { label: "Files".into(), ..Default::default() },
+        declined: false,
+    };
+    let answer = |fake: &Fake| {
+        let new = NewFolder {
+            label: "Files".into(),
+            path: dir.path().to_str().unwrap().into(),
+            mode: FolderMode::SendReceive,
+            with_files: false,
+        };
+        let done = edit::answer_offer(&fake.session, &offer, &Answer::New(new));
+        let requests = fake.requests.lock().unwrap().clone();
+        (done.map_err(|it| it.what), requests)
+    };
+    let (done, requests) = answer(&fake(config.clone(), Box::new(appears)));
+    assert_eq!(done, Err(Msg::OfferChanged));
+    assert!(requests.iter().all(|it| it.starts_with("GET ")), "{requests:?}");
+    // The last question and the write follow each other directly.
+    let (done, requests) = answer(&fake(config, Box::new(|_, _| true)));
+    assert_eq!(done, Ok(None));
+    assert_eq!(requests[requests.len() - 2..], ["GET /rest/config", "POST /rest/config/folders"]);
 }

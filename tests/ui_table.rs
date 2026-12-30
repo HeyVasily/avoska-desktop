@@ -128,19 +128,23 @@ fn keyboard_walks_over_header_folders_and_cells() {
     assert_eq!(test.walk(Key::End), (0, 2));
     assert_eq!(test.walk(Key::PageDown), (3, 2));
     assert_eq!(test.walk(Key::DownArrow), (3, 2));
+    // On a cell the keys change it, on a name they open its folder.
     test.key(Key::Space);
-    assert_eq!((test.data().get_dialog(), test.data().get_subject()), (DialogKind::Folder, 2));
+    assert_eq!((test.data().get_dialog(), test.data().get_subject()), (DialogKind::RevokeOffer, 2));
     test.key(Key::Escape);
     assert_eq!(test.walk(Key::PageUp), (1, 2));
+    assert_eq!(test.walk(Key::Home), (1, 0));
+    test.key(Key::Space);
+    assert_eq!((test.data().get_dialog(), test.data().get_subject()), (DialogKind::Folder, 0));
 }
 
 #[test]
-fn cells_say_what_they_show_and_cannot_be_changed() {
+fn cells_say_what_they_show() {
     let test = open(2, 2);
     let shared = test.element("Folder 01, Device 02");
     assert_eq!(shared.accessible_role(), Some(AccessibleRole::Checkbox));
     assert_eq!(shared.accessible_checkable(), Some(true));
-    assert_eq!(shared.accessible_read_only(), Some(true));
+    assert_eq!(shared.accessible_read_only(), Some(false));
     assert_eq!(shared.accessible_checked(), Some(true));
     assert_eq!(test.description("Folder 01, Device 02"), "Waiting for an answer");
     assert_eq!(test.element("Folder 01, Device 01").accessible_checked(), Some(false));

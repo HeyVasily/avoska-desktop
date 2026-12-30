@@ -193,7 +193,7 @@ component PeerItem inherits Rectangle {
     border-radius: 7px;
     background: touch.has-hover ? Theme.soft : transparent;
     accessible-role: button;
-    accessible-label: Strings.peer-name(root.peer);
+    accessible-label: name.text;
     accessible-description: detail.text;
     accessible-item-index: root.index;
     accessible-action-default => { root.opened(); }
@@ -213,7 +213,7 @@ component PeerItem inherits Rectangle {
                 background: Theme.soft;
                 Icon {
                     size: 22px;
-                    source: Icons.pc;
+                    source: root.peer.folder != "" ? Icons.folder : Icons.pc;
                     colorize: Theme.blue;
                 }
             }
@@ -223,12 +223,13 @@ component PeerItem inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             preferred-width: 0px;
-            Label {
-                text: Strings.peer-name(root.peer);
+            name := Label {
+                text: root.peer.folder != "" ? root.peer.label : Strings.peer-name(root.peer);
                 font-weight: 600;
             }
             detail := Label {
-                text: root.peer.name == "" ? root.peer.address
+                text: root.peer.folder != "" ? @tr("Folder from {0}, {1}", root.peer.name, root.peer.short-id)
+                    : root.peer.name == "" ? root.peer.address
                     : root.peer.short-id + (root.peer.address != "" ? " · " + root.peer.address : "");
                 font-size: 12.5px;
                 color: Theme.sub;
@@ -242,37 +243,48 @@ component PeerItem inherits Rectangle {
     FocusFrame { active: root.current; }
 }
 
-// Devices that are not connected. One is chosen by its ID, because the rows can change at any time.
-export component PeerList inherits Rectangle {
-    in property <[Peer]> peers;
+// The keyboard and the frame of a list with rows of one height. The rows are a `ListView` in it.
+export component CursorList inherits Rectangle {
     in property <string> label;
+    in property <int> count;
+    in property <int> least-rows: 1;
+    out property <length> row-height: 54px;
+    out property <bool> has-focus: scope.has-focus;
     private property <int> row-now;
-    private property <int> at: clamp(root.row-now, 0, max(0, root.peers.length - 1));
-    callback chosen(string);
+    out property <int> at: clamp(root.row-now, 0, max(0, root.count - 1));
+    callback chosen(int);
+    // Brings the row into view.
+    callback shown(int);
 
-    preferred-height: root.peers.length * 54px;
-    min-height: min(root.peers.length, 2) * 54px;
+    preferred-height: root.count * root.row-height;
+    min-height: min(root.count, root.least-rows) * root.row-height;
     vertical-stretch: 1;
 
     public function take-focus() {
         scope.focus();
     }
 
+    // Of the mouse
+    public function point-to(row: int) {
+        Input.keyboard = false;
+        root.row-now = row;
+        scope.focus();
+    }
+
     function go-to(row: int) {
-        root.row-now = clamp(row, 0, root.peers.length - 1);
-        list.ensure-row-visible(root.row-now, ScrollBehavior.instant);
+        root.row-now = clamp(row, 0, root.count - 1);
+        root.shown(root.row-now);
     }
 
     scope := FocusScope {
-        enabled: root.peers.length > 0;
+        enabled: root.count > 0;
         accessible-role: AccessibleRole.list;
         accessible-label: root.label;
         accessible-orientation: Orientation.vertical;
-        accessible-item-count: root.peers.length;
+        accessible-item-count: root.count;
         accessible-delegate-focus: root.at;
         focus-gained(reason) => { Input.focused(reason); }
         key-pressed(event) => {
-            Input.keyboard = true;
             if event.text == Key.UpArrow {
                 root.go-to(root.at - 1);
             } else if event.text == Key.DownArrow {
@@ -280,28 +292,40 @@ export component PeerList inherits Rectangle {
             } else if event.text == Key.Home {
                 root.go-to(0);
             } else if event.text == Key.End {
-                root.go-to(root.peers.length - 1);
+                root.go-to(root.count - 1);
             } else if event.text == Key.Return || event.text == Key.Space {
-                root.chosen(root.peers[root.at].id);
+                root.chosen(root.at);
             } else {
                 return reject;
             }
+            Input.keyboard = true;
             return accept;
         }
-        list := ListView {
-            accessible-role: none;
-            for peer[index] in root.peers: PeerItem {
-                width: list.visible-width;
-                peer: peer;
-                index: index;
-                current: scope.has-focus && root.at == index;
-                opened => {
-                    Input.keyboard = false;
-                    root.chosen(peer.id);
-                }
-                if index < root.peers.length - 1: Line {
-                    y: parent.height - 1px;
-                }
+        @children
+    }
+}
+
+// Devices that are not connected or offer a folder.
+export component PeerList inherits CursorList {
+    in property <[Peer]> peers;
+    callback chosen-peer(Peer);
+    count: root.peers.length;
+    least-rows: 2;
+    chosen(row) => { root.chosen-peer(root.peers[row]); }
+    shown(row) => { list.ensure-row-visible(row, ScrollBehavior.instant); }
+    list := ListView {
+        accessible-role: none;
+        for peer[index] in root.peers: PeerItem {
+            width: list.visible-width;
+            peer: peer;
+            index: index;
+            current: root.has-focus && root.at == index;
+            opened => {
+                Input.keyboard = false;
+                root.chosen-peer(peer);
+            }
+            if index < root.peers.length - 1: Line {
+                y: parent.height - 1px;
             }
         }
     }

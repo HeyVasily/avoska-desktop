@@ -303,8 +303,11 @@ class Pair:
         folder = next((folder for folder in wanted["folders"] if shared and folder["id"] == shared.id), {})
         folder |= {"versioning": {"type": "simple", "params": {"keep": "7"}, "cleanupIntervalS": 3600, "fsPath": "",
                                   "fsType": "basic"}, "blockPullOrder": "inOrder", "hashers": 1}
-        self.one.request("PUT", "/rest/config", wanted)
-        # New settings of the web interface close its port for a moment. After a restart that is over.
+        # New settings of the web interface close its port for a moment, sometimes before the answer is
+        # sent. After a restart that is over, and `lost` below says whether the settings were taken.
+        with contextlib.suppress(ConnectionError):
+            self.one.request("PUT", "/rest/config", wanted)
+        wait_for("the web interface", self.one.healthy)
         self.one.stop()
         self.one.start()
         if shared:
@@ -331,6 +334,30 @@ class Pair:
         self.mcp.open_files(self.app, self.one.get(f"/rest/config/folders/{folder.id}")["label"])
         self.app.wait("selected", mark, folder=folder.id)
         self.app.wait("tree", mark)
+
+    def add_in_the_window(self, path=None, name="", has_files=False):
+        """A new folder in the directory `path`, or else in the one of the file dialog. Returns it."""
+        known = {folder["id"] for folder in self.one.get("/rest/config/folders")}
+        self.mcp.close_dialog(self.app)
+        self.mcp.open_dialog(self.app, "Add folder", "AddFolder")
+        mark = self.app.mark()
+        if path:
+            self.mcp.set_value("Path on this computer", str(path))
+        else:
+            self.mcp.click("Choose directory…")
+            self.app.wait("picked", mark)
+        self.mcp.set_value("Name of the folder", name)
+        self.mcp.click("Path on this computer")
+        self.mcp.key("Return")
+        if has_files:
+            self.app.wait("dialog", mark, kind="UseDirectory")
+            assert known == {folder["id"] for folder in self.one.get("/rest/config/folders")}, "it is added already"
+            self.mcp.click("Use this directory")
+            self.app.wait("added", mark, ok=True)
+        self.app.wait("dialog", mark, kind="Folder")
+        self.mcp.close_dialog(self.app)
+        added, = [folder for folder in self.one.get("/rest/config/folders") if folder["id"] not in known]
+        return added
 
     def row(self, name):
         """The label of a row: Syncthing on macOS gives the names in the other Unicode form."""

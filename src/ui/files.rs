@@ -76,7 +76,7 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 
 impl Ui {
     /// Which folder the ID stands for now.
-    fn folder_ref(&self, id: &str) -> Option<FolderRef> {
+    pub fn folder_ref(&self, id: &str) -> Option<FolderRef> {
         let state = self.shared.state();
         let path = state.folders.get(id)?.path.clone();
         Some(FolderRef { syncthing: state.my_id.clone(), id: id.to_owned(), path })

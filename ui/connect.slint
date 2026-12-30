@@ -1,38 +1,9 @@
-import { LineEdit } from "std-widgets.slint";
-import { ConnState, DialogKind, Msg } from "types.slint";
+import { ConnState, DialogKind, Msg, Peer } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
-import { Btn, Check, IdBox, Label, Link, Note, Paragraph, SegmentBtn, SubTitle } from "controls.slint";
+import { Btn, Check, Field, IdBox, Label, Link, Note, Paragraph, SegmentBtn, SubTitle } from "controls.slint";
 import { PeerList } from "lists.slint";
-
-component Field inherits VerticalLayout {
-    in property <string> label;
-    in property <string> placeholder;
-    in-out property <string> text <=> edit.text;
-    in property <bool> read-only <=> edit.read-only;
-    callback accepted();
-    callback edited();
-
-    public function take-focus() {
-        edit.focus();
-    }
-
-    spacing: 5px;
-    Label { text: root.label; }
-    edit := LineEdit {
-        height: 36px;
-        accessible-label: root.label;
-        placeholder-text: root.placeholder;
-        accepted => { root.accepted(); }
-        edited(text) => {
-            if Data.limited(text) != text {
-                self.text = Data.limited(text);
-            }
-            root.edited();
-        }
-    }
-}
 
 // The ID of this computer for the other device.
 export component MyId inherits VerticalLayout {
@@ -85,7 +56,7 @@ component NearPage inherits VerticalLayout {
     PeerList {
         label: @tr("Devices nearby");
         peers: Data.nearby;
-        chosen(id) => { Data.open-nearby(id); }
+        chosen-peer(peer) => { Data.open-nearby(peer.id); }
     }
     Note { text: @tr("Both sides have to confirm the connection. No account is needed."); }
 }
@@ -240,20 +211,27 @@ export component RemoveBody inherits VerticalLayout {
 }
 
 export component InboxBody inherits VerticalLayout {
+    function open(peer: Peer) {
+        if peer.folder != "" {
+            Data.open-offer(peer.folder, peer.id, peer.declined);
+        } else {
+            Data.open-request(peer.id);
+        }
+    }
+
     spacing: 8px;
-    if Data.requests.length == 0: Paragraph { text: @tr("There are no requests. When a device wants to connect to this computer, it appears here."); }
-    if Data.requests.length > 0: Paragraph { text: @tr("These devices want to connect to this computer."); }
+    if Data.requests.length == 0: Paragraph { text: @tr("There are no requests. When a device wants to connect to this computer or offers a folder, it appears here."); }
     if Data.requests.length > 0: PeerList {
         label: @tr("Requests");
         peers: Data.requests;
-        chosen(id) => { Data.open-request(id); }
+        chosen-peer(peer) => { root.open(peer); }
         init => { self.take-focus(); }
     }
     if Data.declined.length > 0: SubTitle { text: @tr("Declined"); }
     if Data.declined.length > 0: PeerList {
         label: @tr("Declined");
         peers: Data.declined;
-        chosen(id) => { Data.open-request(id); }
+        chosen-peer(peer) => { root.open(peer); }
     }
 }
 

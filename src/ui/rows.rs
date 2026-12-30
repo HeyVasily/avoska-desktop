@@ -2,7 +2,7 @@
 
 use crate::display;
 use crate::gen_ui::*;
-use crate::state::{AppState, Cell, Device, Folder, Progress, Request, short_id};
+use crate::state::{AppState, Cell, Device, Folder, Offer, Progress, Request, short_id};
 use crate::tree::size;
 use slint::{Model, ModelRc, VecModel};
 use std::collections::BTreeMap;
@@ -38,8 +38,13 @@ impl Rows {
             FolderRow { dirty: is_dirty(id), cells, ..folder_row(state, id, folder) }
         });
         update_rows(&self.folders, rows.collect());
-        update_rows(&self.requests, peers(state, &state.requests));
-        update_rows(&self.declined, peers(state, &state.declined));
+        let with_offers = |devices, folders, declined| {
+            let mut rows = peers(state, devices);
+            rows.extend(offers(state, folders, declined));
+            rows
+        };
+        update_rows(&self.requests, with_offers(&state.requests, &state.offers, false));
+        update_rows(&self.declined, with_offers(&state.declined, &state.declined_offers, true));
     }
 
     /// Shows devices as (ID, address). Returns how many.
@@ -67,6 +72,31 @@ fn peers(state: &AppState, devices: &BTreeMap<String, Request>) -> Vec<Peer> {
     rows
 }
 
+fn offers(
+    state: &AppState,
+    offers: &BTreeMap<(String, String), Offer>,
+    declined: bool,
+) -> Vec<Peer> {
+    let mut rows: Vec<_> = offers.iter().map(|(key, it)| offer(state, key, it, declined)).collect();
+    rows.sort_by_cached_key(|row| (row.label.to_lowercase(), row.folder.clone(), row.id.clone()));
+    rows
+}
+
+/// A folder and the device that offers it, by their IDs.
+pub fn offer(
+    state: &AppState,
+    (folder, device): &(String, String),
+    offer: &Offer,
+    declined: bool,
+) -> Peer {
+    Peer {
+        folder: folder.as_str().into(),
+        label: offer.name(folder).into(),
+        declined,
+        ..peer(state, device)
+    }
+}
+
 /// What is known about a device that has asked, was declined or is in the list.
 pub fn peer(state: &AppState, id: &str) -> Peer {
     let declined = state.declined.get(id);
@@ -78,6 +108,7 @@ pub fn peer(state: &AppState, id: &str) -> Peer {
         address: said.map_or("", |it| it.address.as_str()).into(),
         declined: declined.is_some(),
         introduced_by: device.map_or("", |it| name_of(state, &it.introduced_by)).into(),
+        online: device.is_some_and(Device::is_active),
         ..peer_with_id(id)
     }
 }
@@ -108,12 +139,7 @@ fn folder_row(state: &AppState, id: &String, folder: &Folder) -> FolderRow {
         label: folder.label.as_str().into(),
         path: display::line(&folder.path).into(),
         color: color(id),
-        mode: match folder.kind.as_str() {
-            "sendonly" => FolderMode::SendOnly,
-            "receiveonly" => FolderMode::ReceiveOnly,
-            "receiveencrypted" => FolderMode::Encrypted,
-            _ => FolderMode::SendReceive,
-        },
+        mode: folder.mode(),
         state: row_state,
         percent,
         device: device.into(),
@@ -148,6 +174,7 @@ fn cell_data(state: &AppState, folder: (&String, &Folder), device: (&String, &De
         percent: if cell.is_syncing() { cell.progress.percent() } else { 100 },
         left: left(cell.progress),
         dim: cell.dim,
+        lock: cell.lock,
         encrypted: share.is_some_and(|share| share.encrypted),
         introduced_by: share.map_or("", |it| name_of(state, &it.introduced_by)).into(),
     }
@@ -158,7 +185,7 @@ fn left(progress: Progress) -> Left {
 }
 
 /// The introducer can be gone from the configuration.
-fn name_of<'a>(state: &'a AppState, id: &'a str) -> &'a str {
+pub fn name_of<'a>(state: &'a AppState, id: &'a str) -> &'a str {
     state.devices.get(id).map_or(short_id(id), |device| device.name.as_str())
 }
 

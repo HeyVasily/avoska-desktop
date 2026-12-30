@@ -1,26 +1,46 @@
 //! Which dialog is open and what it is about.
 
 use super::{Ui, with};
-use crate::gen_ui::{AppWindow, Data, DialogKind};
-use crate::problem::{Msg, Problem};
+use crate::edit::NewFolder;
+use crate::gen_ui::{AppWindow, Data, DialogKind, FolderMode};
+use crate::problem::Msg;
 use crate::statelog;
-use crate::worker::Command;
+use crate::worker::{FolderRef, OfferRef};
 use serde_json::json;
 use slint::{ComponentHandle, Model};
 use std::rc::Rc;
 
 /// The folder or device is kept by its ID, because its row can move or go away.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Dialog {
     pub kind: DialogKind,
     pub subject: String,
     /// The own ID of the Syncthing that the window showed when the first of these dialogs was
     /// opened. All steps from one dialog to the next keep it.
     pub syncthing: String,
+    /// Tells it from one that is opened later, also about the same.
+    pub number: u64,
+    /// The folder as it was when the dialog was opened, if it is about one that is here.
+    pub folder: Option<FolderRef>,
+    /// The device of a question about a share.
+    pub device: String,
+    pub offer: Option<OfferRef>,
+    /// What was asked for, until the user has said whether files in the directory are fine.
+    pub new: Option<NewFolder>,
+    /// Where a question was opened.
+    pub back: DialogKind,
 }
 
 fn is_about_a_folder(kind: DialogKind) -> bool {
-    matches!(kind, DialogKind::Folder | DialogKind::Files)
+    matches!(
+        kind,
+        DialogKind::Folder
+            | DialogKind::Files
+            | DialogKind::StopShare
+            | DialogKind::RevokeOffer
+            | DialogKind::RemoveFolder
+            | DialogKind::ResumeFolder
+    )
 }
 
 fn is_about_a_device(kind: DialogKind) -> bool {
@@ -57,25 +77,49 @@ impl Ui {
         if kind == DialogKind::EditDevice {
             self.fill_names(&subject);
         }
-        self.show_dialog(kind, &subject, row);
+        if kind == DialogKind::AddFolder {
+            let data = self.data();
+            data.set_new_folder_path("".into());
+            data.set_new_folder_name("".into());
+            data.set_new_folder_mode(FolderMode::SendReceive);
+        }
+        let subject = subject.into();
+        // Only the questions of the folder dialog look at it.
+        self.present(Dialog { kind, subject, back: DialogKind::Folder, ..Default::default() }, row);
     }
 
     pub fn show_dialog(&self, kind: DialogKind, subject: &str, row: i32) {
+        self.present(Dialog { kind, subject: subject.to_owned(), ..Default::default() }, row);
+    }
+
+    /// The own ID of the Syncthing that the open dialog is about, or else the window.
+    pub fn seen_syncthing(&self) -> String {
+        let open = self.dialog.borrow().as_ref().map(|it| it.syncthing.clone());
+        open.unwrap_or_else(|| self.data().get_own_id().into())
+    }
+
+    /// Opens the dialog and completes what it is about.
+    pub fn present(&self, mut dialog: Dialog, row: i32) {
+        dialog.syncthing = self.seen_syncthing();
+        self.opened.set(self.opened.get() + 1);
+        dialog.number = self.opened.get();
+        if is_about_a_folder(dialog.kind) {
+            dialog.folder = self.seen_folder(&dialog.subject);
+        }
+        let (kind, subject) = (dialog.kind, dialog.subject.clone());
         // The popup first: what is created in it afterwards can take the focus.
         if self.dialog.borrow().is_none() {
             self.window.invoke_show_dialog();
         }
         self.close_files();
-        let before = self.dialog.borrow().as_ref().map(|it| it.syncthing.clone());
-        let syncthing = before.unwrap_or_else(|| self.data().get_own_id().into());
-        self.dialog.replace(Some(Dialog { kind, subject: subject.to_owned(), syncthing }));
+        self.dialog.replace(Some(dialog));
         let data = self.data();
         data.set_message("".into());
         data.set_id_problem(Msg::None);
         data.set_subject(row);
         data.set_dialog(kind);
         if kind == DialogKind::Files {
-            self.open_files(subject);
+            self.open_files(&subject);
         }
         self.follow_nearby();
         statelog::log("dialog", || json!({ "kind": format!("{kind:?}") }));
@@ -99,9 +143,8 @@ impl Ui {
     /// Points the open dialog at the row where its subject is now.
     pub fn follow_dialog(&self) {
         let own_id = self.shared.state().my_id.clone();
-        let Some(Dialog { kind, subject, syncthing }) = self.dialog.borrow().clone() else {
-            return;
-        };
+        let Some(open) = self.dialog.borrow().clone() else { return };
+        let Dialog { kind, subject, syncthing, .. } = open.clone();
         if syncthing.is_empty() {
             // Opened before there was one.
             if let Some(dialog) = &mut *self.dialog.borrow_mut() {
@@ -112,7 +155,18 @@ impl Ui {
             return self.show_problem(&Msg::AnotherSyncthing.into());
         }
         let (row, gone) = if is_about_a_folder(kind) {
-            (self.rows.folder(&subject), Msg::FolderGone)
+            let row = self.rows.folder(&subject);
+            if row.is_none() && self.asked.get() == Some(open.number) {
+                // Its own question has removed it.
+                return self.close_dialog();
+            }
+            // The files belong to a directory and follow it themselves.
+            let is_moved = kind != DialogKind::Files && self.seen_folder(&subject) != open.folder;
+            if row.is_some() && is_moved {
+                (None, Msg::FolderMoved)
+            } else {
+                (row, Msg::FolderGone)
+            }
         } else if kind == DialogKind::Device {
             (self.rows.device(&subject), Msg::DeviceGone)
         } else if matches!(
@@ -123,56 +177,46 @@ impl Ui {
             // Their row is not used.
             (self.follow_peer(kind, &subject).then_some(usize::MAX), gone)
         } else {
-            return;
+            // A row is not used for these.
+            (Some(usize::MAX), Msg::None)
         };
         match row {
             Some(row) => self.data().set_subject(row as i32),
-            None => {
-                self.close_dialog();
-                self.show_problem(&gone.into());
-            }
+            None => return self.close_with(gone),
+        }
+        if let Err(problem) = self.follow_question(&open) {
+            self.close_with(problem);
         }
     }
 
-    // Adding a folder
+    fn close_with(&self, what: Msg) {
+        self.close_dialog();
+        self.show_problem(&what.into());
+    }
 
+    /// Lets the user choose the directory for the folder of the dialog.
     fn pick_folder(self: Rc<Self>) {
-        self.data().set_adding(true);
+        let Some(number) = self.dialog.borrow().as_ref().map(|it| it.number) else { return };
+        self.data().set_picking(true);
         let title = self.strings().invoke_pick_title();
         let picked = pick_directory(&self.window, title.into());
         let ui = self.clone();
         let task = slint::spawn_local(async move {
             let path = picked.await;
+            ui.data().set_picking(false);
             // Closing the dialog meanwhile is a change of mind.
-            let path = path.filter(|_| ui.is_open(DialogKind::AddFolder));
-            let Some(path) = path else { return ui.data().set_adding(false) };
+            let is_open = ui.dialog.borrow().as_ref().is_some_and(|it| it.number == number);
+            let Some(path) = path.filter(|_| is_open) else { return };
             // A replacement character would name another directory.
-            let Some(text) = path.to_str().map(str::to_owned) else {
-                return ui.folder_added(Err(Msg::PathNotText.into()));
-            };
-            let label = match ui.data().get_new_folder_name().trim() {
-                "" => path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned(),
-                name => name.to_owned(),
-            };
-            ui.send(Command::AddFolder { label, path: text });
+            match path.to_str() {
+                Some(text) => ui.data().set_new_folder_path(text.into()),
+                None => ui.show_problem(&Msg::PathNotText.into()),
+            }
+            statelog::log("picked", || json!({}));
         });
         if let Err(error) = task {
             eprintln!("cannot open the folder dialog: {error}");
-            self.data().set_adding(false);
-        }
-    }
-
-    pub fn folder_added(&self, done: Result<(), Problem>) {
-        self.data().set_adding(false);
-        statelog::log("added", || json!({ "ok": done.is_ok() }));
-        match done {
-            Ok(()) => {
-                self.data().set_new_folder_name("".into());
-                if self.is_open(DialogKind::AddFolder) {
-                    self.close_dialog();
-                }
-            }
-            Err(problem) => self.show_problem(&problem),
+            self.data().set_picking(false);
         }
     }
 }

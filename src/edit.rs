@@ -10,6 +10,7 @@
 
 use crate::client::{Client, Session};
 use crate::local::Local;
+use crate::place;
 use crate::problem::{Msg, Problem};
 use crate::state::Shared;
 use crate::types::Config;
@@ -19,37 +20,13 @@ use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
-/// Adds a folder that is shared with nobody.
-pub fn add_folder(client: &Client, label: &str, path: &str) -> Result<(), Problem> {
-    let new = real_path(path.into());
-    for folder in client.config()?.folders {
-        let old = real_path(folder_path(client, &folder.path)?);
-        // Two folders would write the same files, and one ignore file.
-        if overlap(&new, &old) {
-            let name = if folder.label.is_empty() { folder.id } else { folder.label };
-            return Err(Problem::new(Msg::PathOverlaps, name));
-        }
-    }
-    let mut id = new_folder_id();
-    while client.folder_exists(&id)? {
-        id = new_folder_id();
-    }
-    // The rest comes from the default folder, which can have devices; Syncthing adds this one.
-    let folder =
-        json!({ "id": id, "label": label, "path": path, "type": "sendreceive", "devices": [] });
-    Ok(client.post_folder(&folder)?)
-}
+mod folders;
+pub use folders::*;
 
 /// The path of a folder from the configuration, where `~` is the home directory of Syncthing.
 pub fn folder_path(client: &Client, path: &str) -> Result<PathBuf, crate::client::Error> {
-    let separator = std::path::is_separator;
-    match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(separator) => {
-            let home = client.system_status()?.tilde;
-            Ok(Path::new(&home).join(rest.trim_start_matches(separator)))
-        }
-        _ => Ok(path.into()),
-    }
+    let home = if path.starts_with('~') { client.system_status()?.tilde } else { String::new() };
+    Ok(place::in_home(&home, path))
 }
 
 /// Whether one of the directories is the other or lies in it. A relative path in the configuration is
@@ -58,13 +35,23 @@ fn overlap(one: &Path, two: &Path) -> bool {
     one.starts_with(two) || two.starts_with(one)
 }
 
-/// The directory that Syncthing uses for the path: it removes `..` from the text first and follows
-/// links only then. The part that does not exist keeps its spelling, or loses it where the names
-/// of files usually have none.
+/// The directory that Syncthing uses for the path, with the links in it followed. The part that does
+/// not exist keeps its spelling, or loses it where the names of files usually have none.
 fn real_path(path: PathBuf) -> PathBuf {
     if !path.is_absolute() {
         return path;
     }
+    let clean = cleaned(&path);
+    let mut parts = clean.ancestors().filter_map(|it| Some((it, it.canonicalize().ok()?)));
+    let real: PathBuf = parts.next().map_or(clean.clone(), |(it, real)| {
+        real.components().chain(clean.components().skip(it.components().count())).collect()
+    });
+    let ignores_case = cfg!(any(windows, target_os = "macos"));
+    if ignores_case { real.to_string_lossy().to_lowercase().into() } else { real }
+}
+
+/// Syncthing removes `..` from the text of a path before it follows links.
+fn cleaned(path: &Path) -> PathBuf {
     let mut clean = PathBuf::new();
     for part in path.components() {
         match part {
@@ -72,12 +59,7 @@ fn real_path(path: PathBuf) -> PathBuf {
             part => clean.push(part),
         }
     }
-    let mut parts = clean.ancestors().filter_map(|it| Some((it, it.canonicalize().ok()?)));
-    let real: PathBuf = parts.next().map_or(clean.clone(), |(it, real)| {
-        real.components().chain(clean.components().skip(it.components().count())).collect()
-    });
-    let ignores_case = cfg!(any(windows, target_os = "macos"));
-    if ignores_case { real.to_string_lossy().to_lowercase().into() } else { real }
+    clean
 }
 
 /// Changes the record of the devices that were paused here, then the file.
@@ -353,20 +335,6 @@ pub fn load_requests(shared: &Shared, client: &Session) -> Result<(), crate::cli
     Ok(())
 }
 
-fn new_folder_id() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let mut random = std::hash::RandomState::new().build_hasher().finish();
-    let mut id = String::new();
-    for at in 0..10 {
-        if at == 5 {
-            id.push('-');
-        }
-        id.push(char::from(b"abcdefghijkmnopqrstuvwxyz2345679"[(random % 32) as usize]));
-        random /= 32;
-    }
-    id
-}
-
 #[cfg(test)]
 mod tests {
     use super::{overlap, real_path, with_ignored_device};
@@ -433,12 +401,5 @@ mod tests {
             assert!(overlaps("link/../sync", "sync"));
             assert!(!overlaps("link/../sync", "far"));
         }
-    }
-
-    #[test]
-    fn folder_ids_look_like_those_of_syncthing_and_differ() {
-        let (one, two) = (super::new_folder_id(), super::new_folder_id());
-        assert_eq!((one.len(), one.find('-')), (11, Some(5)));
-        assert_ne!(one, two);
     }
 }

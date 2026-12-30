@@ -11,6 +11,22 @@ pub struct Config {
     pub devices: Vec<DeviceConfig>,
     #[serde(default, rename = "remoteIgnoredDevices", deserialize_with = "or_default")]
     pub ignored_devices: Vec<IgnoredDevice>,
+    #[serde(default)]
+    pub defaults: Defaults,
+}
+
+/// What new folders begin with.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct Defaults {
+    pub folder: DefaultFolder,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct DefaultFolder {
+    /// The directory in which new folders are created.
+    pub path: String,
 }
 
 /// A device that may not connect and whose requests Syncthing does not report.
@@ -75,6 +91,20 @@ pub struct DeviceConfig {
     pub paused: bool,
     #[serde(default, rename = "introducedBy")]
     pub introduced_by: String,
+    /// Syncthing shares a folder with it only with a password.
+    #[serde(default)]
+    pub untrusted: bool,
+    #[serde(default, rename = "ignoredFolders", deserialize_with = "or_default")]
+    pub ignored_folders: Vec<IgnoredFolder>,
+}
+
+/// A folder whose offers from a device Syncthing does not report. It does not keep whether the
+/// folder is encrypted.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct IgnoredFolder {
+    pub id: String,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -153,7 +183,18 @@ pub struct Discovered {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PendingFolder {
-    pub offered_by: BTreeMap<String, serde::de::IgnoredAny>,
+    pub offered_by: BTreeMap<String, FolderOffer>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderOffer {
+    pub time: String,
+    pub label: String,
+    /// The device encrypts what it sends to this one.
+    pub receive_encrypted: bool,
+    /// The device has only encrypted data and needs the password from this one.
+    pub remote_encrypted: bool,
 }
 
 /// `/rest/db/status` and the `summary` of a `FolderSummary` event.

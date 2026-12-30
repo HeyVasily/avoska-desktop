@@ -6,6 +6,7 @@ mod dialogs;
 mod files;
 mod placement;
 mod rows;
+mod shares;
 
 use crate::display;
 use crate::edit::Origin;
@@ -53,6 +54,10 @@ pub struct Ui {
     pausing: Cell<bool>,
     /// The device that is being changed.
     changing: RefCell<Option<String>>,
+    /// How many dialogs were opened so far.
+    opened: Cell<u64>,
+    /// The number of the dialog whose change of a folder is under way.
+    asked: Cell<Option<u64>>,
     nearby_timer: slint::Timer,
     /// The last answer about the local network.
     nearby: RefCell<BTreeMap<String, Discovered>>,
@@ -128,6 +133,8 @@ impl Ui {
             asks_traffic: Cell::default(),
             pausing: Cell::default(),
             changing: RefCell::default(),
+            opened: Cell::default(),
+            asked: Cell::default(),
             nearby_timer: slint::Timer::default(),
             nearby: RefCell::default(),
             asks_nearby: Cell::default(),
@@ -169,6 +176,7 @@ impl Ui {
         files::connect(&ui, &data);
         dialogs::connect(&ui, &data);
         devices::connect(&ui, &data);
+        shares::connect(&ui, &data);
         let weak = Rc::downgrade(&ui);
         ui.window.window().on_close_requested(move || match weak.upgrade() {
             Some(ui) => ui.close_requested(),
@@ -352,6 +360,13 @@ impl Ui {
                     strings.invoke_asked_text(request.name.into(), short_id(&id).into()),
                 );
             }
+            Notice::Offered { device, folder } => {
+                let strings = self.strings();
+                self.notify(
+                    strings.invoke_offered_title(),
+                    strings.invoke_offered_text(device.into(), folder.into()),
+                );
+            }
             Notice::Unreachable(problem) => {
                 self.notify(self.strings().invoke_unreachable_title(), self.text(&problem));
             }
@@ -446,9 +461,10 @@ impl Ui {
                 statelog::log("paused", || json!({ "ok": done.is_ok() }));
                 self.changed(done.err());
             }
-            Reply::FolderAdded(done) => {
-                self.changed(None);
-                self.folder_added(done);
+            Reply::FolderAdded(done) => self.folder_added(done),
+            Reply::FolderChanged { change, done, .. } => self.folder_changed(&change, done),
+            Reply::OfferAnswered { offer, answer, done } => {
+                self.offer_answered(&offer, &answer, done);
             }
             Reply::Nearby { visit, found } => self.nearby_found(visit, found),
             Reply::IdChecked { text, id } => self.id_checked(&text, id),

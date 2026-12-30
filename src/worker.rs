@@ -3,10 +3,10 @@
 //! commands, so that all changes of the configuration wait for each other.
 
 use crate::client::{Client, Session};
-use crate::edit::DeviceChange;
+use crate::edit::{Answer, DeviceChange, FolderChange, NewFolder};
 use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
-use crate::state::Shared;
+use crate::state::{Offer, Shared};
 use crate::types::{BrowseEntry, Discovered, FolderConfig, Ignores, Traffic};
 use crate::{edit, shell, statelog};
 use serde_json::json;
@@ -32,6 +32,17 @@ pub struct DeviceRef {
     pub id: String,
 }
 
+/// A folder that another device offers, as the user sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfferRef {
+    pub device: DeviceRef,
+    /// The ID of the folder.
+    pub folder: String,
+    pub offer: Offer,
+    /// It was declined permanently.
+    pub declined: bool,
+}
+
 pub enum FileCommand {
     Browse {
         folder: FolderRef,
@@ -55,9 +66,19 @@ pub enum Command {
     /// Resumes those that `Pause` has paused.
     Resume,
     ReadTraffic,
+    /// Adds a folder that no other device has yet.
     AddFolder {
-        label: String,
-        path: String,
+        /// The own ID of the Syncthing for which it was entered.
+        syncthing: String,
+        new: NewFolder,
+    },
+    ChangeFolder {
+        folder: FolderRef,
+        change: FolderChange,
+    },
+    AnswerOffer {
+        offer: OfferRef,
+        answer: Answer,
     },
     /// Which devices are in the local network.
     FindNearby {
@@ -112,7 +133,18 @@ pub enum Reply {
     },
     /// The outcome of Pause or Resume. The state is up to date.
     Paused(Result<(), Problem>),
-    FolderAdded(Result<(), Problem>),
+    /// The ID of the new folder. The state is up to date, as for the next two.
+    FolderAdded(Result<(String, Option<Problem>), Problem>),
+    FolderChanged {
+        folder: FolderRef,
+        change: FolderChange,
+        done: Result<Option<Problem>, Problem>,
+    },
+    OfferAnswered {
+        offer: OfferRef,
+        answer: Answer,
+        done: Result<Option<Problem>, Problem>,
+    },
     /// None when Syncthing did not answer.
     Traffic(Option<Traffic>),
     Autostart(Result<bool, Problem>),
@@ -191,9 +223,21 @@ pub fn run(
                 let answer = shared.client().and_then(|it| it.connections().ok());
                 reply(Reply::Traffic(answer.map(|it| it.total)));
             }
-            Command::AddFolder { label, path } => {
-                let change = |session: &Session| edit::add_folder(session, &label, &path);
-                reply(Reply::FolderAdded(edited(&shared, change)));
+            Command::AddFolder { syncthing, new } => {
+                let mut id = String::new();
+                let done = changed(&shared, |session| {
+                    id = edit::add_folder(session, &syncthing, &new)?;
+                    Ok(None)
+                });
+                reply(Reply::FolderAdded(done.map(|problem| (id, problem))));
+            }
+            Command::ChangeFolder { folder, change } => {
+                let done = changed(&shared, |it| edit::change_folder(it, &folder, &change));
+                reply(Reply::FolderChanged { folder, change, done });
+            }
+            Command::AnswerOffer { offer, answer } => {
+                let done = changed(&shared, |it| edit::answer_offer(it, &offer, &answer));
+                reply(Reply::OfferAnswered { offer, answer, done });
             }
             Command::FindNearby { visit } => {
                 let found = shared.client().and_then(|it| it.discovery().ok());
@@ -204,7 +248,8 @@ pub fn run(
                 reply(Reply::IdChecked { text, id });
             }
             Command::ChangeDevice { device, change } => {
-                let done = change_device(&shared, &device, &change);
+                let done =
+                    changed(&shared, |it| edit::change_device(&shared, it, &device, &change));
                 reply(Reply::DeviceChanged { id: device.id, change, done });
             }
             Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
@@ -224,14 +269,14 @@ fn check_id(shared: &Shared, text: &str) -> Result<String, Problem> {
     id.ok_or_else(|| Msg::NotADeviceId.into())
 }
 
-/// Changes a device and loads everything about devices again, also after a failure.
-fn change_device(
+/// Changes a device or a folder and loads the configuration and the requests again, also after a
+/// failure. A problem in `Ok` came after the change, which is made.
+fn changed(
     shared: &Shared,
-    device: &DeviceRef,
-    change: &DeviceChange,
+    change: impl FnOnce(&Session) -> Result<Option<Problem>, Problem>,
 ) -> Result<Option<Problem>, Problem> {
     let session = session(shared)?;
-    let done = edit::change_device(shared, &session, device, change);
+    let done = change(&session);
     let loaded =
         edit::load_config(shared, &session).and_then(|_| edit::load_requests(shared, &session));
     let not_loaded = loaded.err().map(|error| Problem { what: Msg::DoneNotLoaded, ..error.into() });

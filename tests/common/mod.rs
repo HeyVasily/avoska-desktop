@@ -241,14 +241,22 @@ impl Syncthing {
 
     /// Two connected instances that share the folder `f`.
     pub fn pair() -> (Self, Self) {
+        Self::connected(true)
+    }
+
+    /// Two connected instances, which share the folder `f` or nothing. The folder comes before the
+    /// connection: a new one afterwards makes the devices talk again while the test runs.
+    pub fn connected(shares: bool) -> (Self, Self) {
         let (one, two) = (Self::start(), Self::start());
         let (id_one, id_two) = (one.id(), two.id());
         for (here, id, address) in [(&one, &id_two, &two.listen), (&two, &id_one, &one.listen)] {
             let device = json!({ "deviceID": id, "name": "other", "addresses": [address] });
             here.request("POST", "/rest/config/devices", device);
         }
-        one.add_folder(&[&id_two]);
-        two.add_folder(&[&id_one]);
+        if shares {
+            one.add_folder(&[&id_two]);
+            two.add_folder(&[&id_one]);
+        }
         wait_for("a connection", || {
             let connections = one.client().connections().unwrap().connections;
             connections.get(&id_two).is_some_and(|connection| connection.connected)

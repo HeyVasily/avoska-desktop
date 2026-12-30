@@ -255,8 +255,14 @@ impl Client {
         decode(self.post("/rest/db/ignores", &[("folder", folder)], &body, SLOW)?)
     }
 
-    pub fn folder_exists(&self, id: &str) -> Result<bool, Error> {
-        self.exists(&format!("/rest/config/folders/{id}"))
+    /// The folders of the configuration with everything that Syncthing knows about them. An ID that
+    /// comes from another device can have any characters, so a folder is not asked for by its ID.
+    pub(crate) fn folders(&self) -> Result<Vec<serde_json::Value>, Error> {
+        self.get("/rest/config/folders", &[], QUICK)
+    }
+
+    pub(crate) fn device(&self, id: &str) -> Result<serde_json::Value, Error> {
+        self.get(&format!("/rest/config/devices/{id}"), &[], QUICK)
     }
 
     pub fn device_exists(&self, id: &str) -> Result<bool, Error> {
@@ -277,6 +283,15 @@ impl Client {
         self.post("/rest/config/folders", &[], folder, QUICK).map(drop)
     }
 
+    pub(crate) fn patch_folder(&self, id: &str, change: &serde_json::Value) -> Result<(), Error> {
+        let request = self.agent.patch(format!("{}{}", self.base, folder_address(id)));
+        self.send(request, &[], &change.to_string(), QUICK).map(drop)
+    }
+
+    pub(crate) fn delete_folder(&self, id: &str) -> Result<(), Error> {
+        self.delete(&folder_address(id), &[])
+    }
+
     pub(crate) fn patch_device(&self, id: &str, change: &serde_json::Value) -> Result<(), Error> {
         let request = self.agent.patch(format!("{}/rest/config/devices/{id}", self.base));
         self.send(request, &[], &change.to_string(), QUICK).map(drop)
@@ -292,6 +307,10 @@ impl Client {
 
     pub(crate) fn delete_pending_device(&self, id: &str) -> Result<(), Error> {
         self.delete("/rest/cluster/pending/devices", &[("device", id)])
+    }
+
+    pub(crate) fn delete_pending_folder(&self, folder: &str, device: &str) -> Result<(), Error> {
+        self.delete("/rest/cluster/pending/folders", &[("folder", folder), ("device", device)])
     }
 
     fn delete(&self, path: &str, query: &[(&str, &str)]) -> Result<(), Error> {
@@ -320,6 +339,18 @@ impl Client {
         let request = self.agent.put(format!("{}/rest/config", self.base));
         self.send(request, &[], text, QUICK).map(drop)
     }
+}
+
+/// The ID can come from another device and must not lead to another address.
+fn folder_address(id: &str) -> String {
+    let mut path = "/rest/config/folders/".to_owned();
+    for byte in id.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' => path.push(byte.into()),
+            _ => path.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    path
 }
 
 fn checked(
@@ -357,6 +388,13 @@ fn decode<T: DeserializeOwned>(body: ureq::Body) -> Result<T, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_id_stays_one_part_of_the_address() {
+        assert_eq!(folder_address("abcd-1234"), "/rest/config/folders/abcd-1234");
+        let odd = folder_address("../devices/A?b#%я");
+        assert_eq!(odd, "/rest/config/folders/%2E%2E%2Fdevices%2FA%3Fb%23%25%D1%8F");
+    }
 
     #[test]
     fn api_key_is_never_in_debug_output() {

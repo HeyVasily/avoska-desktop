@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellLock, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
@@ -9,7 +9,7 @@ import { DeviceList } from "lists.slint";
 import { DialogCard, MessageBar } from "dialogs.slint";
 import { Tray } from "tray.slint";
 
-export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
+export { Banner, BannerKind, CellData, CellLock, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
 
 component Heading inherits Text {
     color: Theme.ink;
@@ -215,6 +215,7 @@ component FolderPage inherits VerticalLayout {
         devices: Data.devices;
         open-folder(row) => { Data.open-dialog(DialogKind.folder, row); }
         open-device(row) => { Data.open-dialog(DialogKind.device, row); }
+        toggle-share(row, column) => { Data.toggle-share(row, column); }
         moved(row, column) => { Data.cursor-moved(row, column); }
         init => {
             if root.takes-focus {

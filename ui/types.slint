@@ -28,6 +28,9 @@ export enum CellState {
     waiting-offline,
 }
 
+// Why a cell cannot be changed.
+export enum CellLock { none, encrypted-folder, untrusted-device, encrypted-offer }
+
 export enum FolderMode { send-receive, send-only, receive-only, encrypted }
 
 export enum BannerKind {
@@ -69,6 +72,15 @@ export enum DialogKind {
     remove-device,
     // The name and the owner of a device in the list
     edit-device,
+    // A folder that a device offers, or whose offers were declined before
+    offer,
+    // Questions about a folder; the first two also about one device
+    stop-share,
+    revoke-offer,
+    remove-folder,
+    resume-folder,
+    // There are files in the directory for a new folder.
+    use-directory,
 }
 
 export enum TreeNote { none, failed, unusable-name, not-elsewhere }
@@ -110,6 +122,20 @@ export enum Msg {
     own-device-id,
     device-known,
     request-gone,
+    offer-gone,
+    offer-changed,
+    offer-accepted,
+    encrypted-offer,
+    encrypted-shares,
+    untrusted-device,
+    share-gone,
+    stopped-not-ignored,
+    mode-changed,
+    folder-moved,
+    path-not-full,
+    path-unusable,
+    // Leads to a question and has no text of its own.
+    directory-not-empty,
     versioning-would-change,
     done-not-loaded,
     local-file,
@@ -151,6 +177,7 @@ export struct CellData {
     dim: bool,
     encrypted: bool,
     introduced-by: string,
+    lock: CellLock,
 }
 
 export struct FolderRow {
@@ -195,7 +222,7 @@ export struct DeviceRow {
     accepted: bool,
 }
 
-// A device that can be connected, or the one that a dialog is about.
+// A device that can be connected or offers a folder, or the one that a dialog is about.
 export struct Peer {
     id: string,
     // Two groups of the ID
@@ -205,6 +232,10 @@ export struct Peer {
     address: string,
     declined: bool,
     introduced-by: string,
+    online: bool,
+    // The folder that it offers, by its ID and its name; empty when the device is meant itself.
+    folder: string,
+    label: string,
 }
 
 export struct Banner {

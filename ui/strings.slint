@@ -1,4 +1,4 @@
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellLock, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
 
 // Texts that depend on a state, also for notifications, which Rust sends.
 export global Strings {
@@ -74,9 +74,26 @@ export global Strings {
             : cell.percent < 100 ? @tr("{0}, {1} left", root.percent(cell.percent), root.left(cell.left))
             : @tr("Up to date"))
             + (cell.state == CellState.off || cell.state == CellState.offered ? ""
-                : (device.paused ? ", " + @tr("device paused") : !device.connected ? ", " + @tr("offline") : "")
+                : (device.paused ? ", " + @tr("device paused") : !device.connected && cell.state != CellState.waiting-offline ? ", " + @tr("offline") : "")
                 + (cell.encrypted ? ", " + @tr("encrypted there") : "")
                 + (cell.introduced-by != "" ? ", " + @tr("added by {}", cell.introduced-by) : ""))
+    }
+
+    // The same in a dialog, where there is room to say what a click does.
+    pure public function share(cell: CellData, device: DeviceRow) -> string {
+        cell.lock != CellLock.none ?
+                (cell.state == CellState.off || cell.state == CellState.offered ? "" : root.cell(cell, device) + ". ")
+                + root.lock(cell.lock)
+            : cell.state == CellState.off && (device.paused || !device.connected) ? @tr("Offline · offer the folder")
+            : cell.state == CellState.off ? @tr("Offer the folder")
+            : root.cell(cell, device)
+    }
+
+    pure public function lock(lock: CellLock) -> string {
+        lock == CellLock.encrypted-folder ? root.message(Msg.encrypted-shares, "")
+            : lock == CellLock.untrusted-device ? root.message(Msg.untrusted-device, "")
+            : lock == CellLock.encrypted-offer ? root.message(Msg.encrypted-offer, "")
+            : ""
     }
 
     // Devices
@@ -143,7 +160,7 @@ export global Strings {
             : banner.kind == BannerKind.error ? root.folder-error(banner.error, banner.failed-items)
             : banner.kind == BannerKind.waiting-answer ? @tr("The other devices have not accepted the folders yet.")
             : banner.kind == BannerKind.not-shared ? @tr("The folders are only on this computer.")
-            : banner.kind == BannerKind.folders-paused ? @tr("They were paused in Syncthing. Resume them there.")
+            : banner.kind == BannerKind.folders-paused ? @tr("Open a folder to resume it.")
             : banner.kind == BannerKind.no-devices ? @tr("Connect a device to sync with it.")
             : ""
     }
@@ -181,6 +198,14 @@ export global Strings {
     pure public function asked-text(name: string, short-id: string) -> string {
         name == "" ? @tr("Its ID begins with {}. The request is in the inbox.", short-id)
             : @tr("It calls itself {0}, its ID begins with {1}. The request is in the inbox.", name, short-id)
+    }
+
+    pure public function offered-title() -> string {
+        @tr("A folder is offered")
+    }
+
+    pure public function offered-text(device: string, folder: string) -> string {
+        @tr("{0} offers the folder {1}. The offer is in the inbox.", device, folder)
     }
 
     pure public function unreachable-title() -> string {
@@ -245,6 +270,18 @@ export global Strings {
             : what == Msg.versioning-would-change ? @tr("Syncthing would also change the file versioning of the folder {}, so nothing was done. Decline the request for now instead.", detail)
             : what == Msg.done-not-loaded ? @tr("The change was made, but Syncthing did not answer after it.")
             : what == Msg.request-gone ? @tr("This request is not open any more.")
+            : what == Msg.offer-gone ? @tr("This offer is not open any more.")
+            : what == Msg.offer-changed ? @tr("The offer has changed. Nothing was done; open it again.")
+            : what == Msg.offer-accepted ? @tr("The device has accepted the folder meanwhile. Nothing was changed.")
+            : what == Msg.encrypted-offer ? @tr("This device offers the folder encrypted, and that needs a password. Share it in Syncthing.")
+            : what == Msg.encrypted-shares ? @tr("This folder holds encrypted data. Change with whom it is shared in Syncthing.")
+            : what == Msg.untrusted-device ? @tr("This device is set as untrusted, so it gets folders only with a password. Share them in Syncthing.")
+            : what == Msg.share-gone ? @tr("The folder is not shared with this device any more.")
+            : what == Msg.stopped-not-ignored ? @tr("The folder is not shared any more, but new offers of it will still be shown: {}", detail)
+            : what == Msg.mode-changed ? @tr("The mode was changed somewhere else. Nothing was done.")
+            : what == Msg.folder-moved ? @tr("The folder has another directory now. Nothing was changed.")
+            : what == Msg.path-not-full ? @tr("Enter the full path of the directory.")
+            : what == Msg.path-unusable ? @tr("The directory cannot be used: {}", detail)
             : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")
             : what == Msg.user-patterns ? @tr("This folder has its own ignore patterns; they take precedence over the checkboxes.")
             : what == Msg.loading ? @tr("Loading…")

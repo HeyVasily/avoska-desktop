@@ -11,6 +11,14 @@ running already.
 - Shows in one table which folder is shared with which device and how far it is synced: the folders
   are the rows, the other devices the columns. A second tab has the devices. The tray shows the
   state of everything.
+- Shares folders in that table: a click on a cell offers the folder to the device, takes the offer
+  back, or stops sharing after a question. The other side needs only Syncthing and has to accept.
+  Stopping keeps the files on both sides; a checkbox also ends further offers of the folder.
+- Adds folders and accepts those that other devices offer, each with a directory and a mode of your
+  choice: send and receive, send only or receive only. The mode can be changed later. An offer
+  appears in the inbox, with a notification once in a run. If the directory has files already, the
+  application asks before it uses it. An offer can be declined like a request of a device.
+- Removes a folder from this computer, which keeps the files, and resumes a paused one.
 - Shows the files of a folder as a tree with checkboxes. An unchecked item stops syncing on this
   computer: it stays on the disk and on the other devices. If it is changed or deleted on either
   side meanwhile, checking it again can leave a conflict copy or bring back a deleted file.
@@ -22,14 +30,17 @@ running already.
 - Declines a request for now, so that the device can ask again, or permanently: then it stays in the
   list of the declined ones, from which it can still be accepted. Removes devices; the files stay on
   both sides. The name and the owner of a device can be changed in its dialog.
-- Pauses and resumes syncing, adds folders, reports folder errors with a notification, and can start
-  at login. Resuming starts only what was paused here: a device that you have paused in Syncthing
-  stays paused.
+- Pauses and resumes syncing, reports folder errors with a notification, and can start at login.
+  Resuming starts only what was paused here: a device that you have paused in Syncthing stays
+  paused.
 
-Folders are shared with devices in Syncthing's own interface.
+Encrypted shares are kept as they are but set up in Syncthing's own interface: only there can a
+password be given. A cell that cannot be changed for this reason says so. A folder that another
+device encrypts can be accepted here.
 
 The window is in English or Russian and light or dark, as the system is. The arrow keys go through
-the table and its header, Enter opens the folder or the device, and Escape closes it again.
+the table and its header, Enter opens the folder or the device or clicks the cell, and Escape closes
+a dialog.
 
 The checkboxes are kept in one marked block at the end of the folder's `.stignore`. Your own lines
 are never changed, and they win over the checkboxes. If you add lines after the block, the
@@ -94,11 +105,12 @@ python3 tools/e2e.py --suite checks
 ```
 
 Some of them prove that a folder controlled through the window syncs with an unmodified Syncthing on
-another device, and that the two find together when one of them asks. That device runs the same
-version as this one and then the last 1.x, both on loopback addresses only, and the files on the two
-sides are compared. `tools/sync_pair.py` has the two devices for new checks, `tools/sync_checks.py`
-and `tools/connect_checks.py` the checks with the window. `tools/rest_checks.py` has checks without
-a window of what the application expects from Syncthing; `--session none` runs only them.
+another device, that the two find together when one of them asks, and that folders are offered,
+accepted and declined. That device runs the same version as this one and then the last 1.x, both on
+loopback addresses only, and the files on the two sides are compared. `tools/sync_pair.py` has the
+two devices for new checks, `tools/sync_checks.py`, `tools/connect_checks.py` and
+`tools/share_checks.py` the checks with the window. `tools/rest_checks.py` has checks without a
+window of what the application expects from Syncthing; `--session none` runs only them.
 
 On Linux the checks with a window run in their own X11 and Wayland sessions;
 `tools/ci_linux_packages.sh` lists the packages. On Windows and macOS they take over the desktop and
