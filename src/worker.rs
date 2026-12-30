@@ -347,9 +347,11 @@ pub fn run(shared: Arc<Shared>, login: &Login, commands: Receiver<Command>, repl
 }
 
 fn settings(shared: &Shared, login: &Login) -> Settings {
+    // Not in the expression below: the state would be locked until Syncthing answers.
+    let notifications = !shared.state().muted;
     Settings {
         autostart: login.is_on().map_err(system),
-        notifications: !shared.state().muted,
+        notifications,
         limits: shared.client().and_then(|it| it.limits().ok()),
     }
 }

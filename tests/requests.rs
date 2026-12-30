@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// Called before each answer with the request, such as `GET /rest/config`, and the configuration.
 /// False makes the request fail.
@@ -493,4 +494,28 @@ fn saved_settings_end_at_the_first_failure() {
 
     with_file.set_client(Some(fake.session.clone()));
     assert_eq!(save(&with_file), (5, false, Msg::System));
+}
+
+/// The window needs the state all the time, and Syncthing can take long.
+#[test]
+fn the_state_is_free_while_the_settings_are_read() {
+    let (shared, _dir) = shared(json!({}));
+    let (free, free_rx) = mpsc::channel();
+    let state = shared.clone();
+    let hook = move |_: &str, _: &mut Value| {
+        let (state, locked) = (state.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            drop(state.state());
+            let _ = locked.0.send(());
+        });
+        free.send(locked.1.recv_timeout(Duration::from_secs(2)).is_ok()).unwrap();
+        true
+    };
+    let fake = fake(devices(false), Box::new(hook));
+    shared.set_client(Some(fake.session.clone()));
+    let (commands, commands_rx) = mpsc::channel();
+    commands.send(Command::ReadSettings { dialog: 1 }).unwrap();
+    drop(commands);
+    worker::run(shared, &Login::default(), commands_rx, drop);
+    assert_eq!(free_rx.try_iter().collect::<Vec<_>>(), [true]);
 }

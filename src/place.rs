@@ -75,6 +75,11 @@ pub fn has_files(directory: &Path) -> io::Result<bool> {
 /// Whether the marker in the directory names the folder with this ID and no other one. Syncthing keeps
 /// the name in a small text; markers of older versions have none.
 pub fn has_marker(directory: &Path, marker: &str, folder: &str) -> bool {
+    // A separator at its end would lead through a link.
+    let mut parts = Path::new(marker).components();
+    let (Some(Component::Normal(marker)), None) = (parts.next(), parts.next()) else {
+        return false;
+    };
     let marker = directory.join(marker);
     // The files of a link are somewhere else.
     if !marker.symlink_metadata().is_ok_and(|it| it.is_dir()) {
@@ -137,10 +142,15 @@ mod tests {
         }
         std::fs::write(&name, text).unwrap();
         assert!(has("a") && !has("b"));
+        for (name, expected) in [(".stfolder/", true), ("./.stfolder", false), ("", false)] {
+            assert_eq!(has_marker(dir.path(), name, "a"), expected, "{name}");
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink(&marker, dir.path().join("link")).unwrap();
-            assert!(!has_marker(dir.path(), "link", "a"), "a link to a marker");
+            for name in ["link", "link/", "link/."] {
+                assert!(!has_marker(dir.path(), name, "a"), "a link to a marker: {name}");
+            }
         }
         std::fs::write(marker.join("syncthing-folder-4d5e6f.txt"), "folderID: b\n").unwrap();
         assert!(!has("a") && !has("b"), "two folders");
