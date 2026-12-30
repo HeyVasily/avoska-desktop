@@ -71,12 +71,16 @@ def stop_tree(process, grace=5):
             member.terminate()
         except psutil.NoSuchProcess:
             pass
-    for member in psutil.wait_procs(family, timeout=grace)[1]:
+    left = psutil.wait_procs(family, timeout=grace)[1]
+    for member in left:
         try:
             member.kill()
         except psutil.NoSuchProcess:
             pass
     process.wait(timeout=10)
+    # A child can end later than its parent, and until then it keeps its files and locks.
+    left = psutil.wait_procs(left, timeout=10)[1]
+    assert not left, f"processes that do not end: {left}"
 
 
 class Syncthing:
@@ -123,7 +127,8 @@ class Syncthing:
 
     def stop(self):
         if self.process:
-            stop_tree(self.process)
+            # Syncthing gives its own parts 10 seconds to end, and it saves its configuration then.
+            stop_tree(self.process, grace=20)
             self.process = None
 
     def request(self, method, path, body=None, **query):
