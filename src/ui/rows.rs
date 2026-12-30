@@ -1,10 +1,11 @@
 //! Turns the state into what the window shows. Pure functions, and the update of the models.
 
+use crate::changes::original;
 use crate::display;
 use crate::gen_ui::*;
-use crate::state::{AppState, Cell, Device, Folder, Offer, Progress, Request, short_id};
+use crate::state::{AppState, Cell, Device, Folder, Offer, Progress, Request, short_id, when};
 use crate::tree::size;
-use slint::{Model, ModelRc, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -18,6 +19,7 @@ pub struct Rows {
     pub requests: Rc<VecModel<Peer>>,
     pub declined: Rc<VecModel<Peer>>,
     pub nearby: Rc<VecModel<Peer>>,
+    pub history: Rc<VecModel<ChangeRow>>,
     /// The paths of the folders in the rows, by their IDs, as Syncthing has them.
     paths: RefCell<HashMap<String, String>>,
 }
@@ -50,6 +52,7 @@ impl Rows {
         };
         update_rows(&self.requests, with_offers(&state.requests, &state.offers, false));
         update_rows(&self.declined, with_offers(&state.declined, &state.declined_offers, true));
+        update_rows(&self.history, state.last_changes(usize::MAX));
     }
 
     /// Shows devices as (ID, address). Returns how many.
@@ -154,6 +157,7 @@ fn folder_row(state: &AppState, id: &String, folder: &Folder) -> FolderRow {
         device: device.into(),
         error: folder.error().into(),
         failed_items: number(folder.status.pull_errors),
+        missing: folder.is_missing(),
         size: if is_known {
             size(folder.status.global_bytes)
         } else {
@@ -225,11 +229,9 @@ fn device_row(state: &AppState, (id, device): (&String, &Device)) -> DeviceRow {
     }
 }
 
-/// The digits of a time such as `2026-01-02T03:04:05+01:00`. Syncthing runs on this computer, so
-/// it is the local time already.
-fn when(time: &str) -> When {
-    let part = |range: std::ops::Range<usize>| time.get(range).unwrap_or_default().into();
-    When { year: part(0..4), month: part(5..7), day: part(8..10), time: part(11..16) }
+/// The last name in the path of a file, for the window.
+pub fn file_name(path: &str) -> SharedString {
+    display::line(path.rsplit('/').next().unwrap_or_default()).into()
 }
 
 /// The most important thing to say about all folders.
@@ -254,8 +256,14 @@ pub fn banner(state: &AppState) -> Banner {
         return Banner {
             error: folders[at].1.error().into(),
             failed_items: number(status.pull_errors),
+            missing: folders[at].1.is_missing(),
             ..about(BannerKind::Error, at)
         };
+    }
+    if let Some(at) = find(RowState::Conflict) {
+        let copy = state.history.conflicts_in(folders[at].0).next();
+        let file = copy.and_then(|it| original(&it.path)).unwrap_or_default();
+        return Banner { file: file_name(&file), ..about(BannerKind::Conflict, at) };
     }
     if state.all_paused() {
         return banner(BannerKind::Paused);

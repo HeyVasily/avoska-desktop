@@ -4,6 +4,8 @@ export enum ConnState { connecting, connected, not-found, not-running, auth-fail
 export enum RowState {
     starting,
     error,
+    // There are two versions of a file.
+    conflict,
     paused,
     syncing,
     scanning,
@@ -42,6 +44,7 @@ export enum BannerKind {
     behind,
     paused,
     error,
+    conflict,
     waiting-answer,
     not-shared,
     no-devices,
@@ -50,7 +53,7 @@ export enum BannerKind {
 
 export enum PauseAction { none, pause, resume }
 
-export enum TrayKind { offline, idle, waiting, syncing, paused, error }
+export enum TrayKind { offline, idle, waiting, syncing, paused, error, conflict }
 
 export enum DialogKind {
     none,
@@ -81,9 +84,12 @@ export enum DialogKind {
     resume-folder,
     // There are files in the directory for a new folder.
     use-directory,
+    // What is wrong with a folder, and two versions of a file in it
+    problem,
+    conflict,
 }
 
-export enum TreeNote { none, failed, unusable-name, not-elsewhere }
+export enum TreeNote { none, failed, unusable-name, not-elsewhere, conflict-copy }
 
 // What there is to say about something that did not work, or not yet; the text is in
 // `strings.slint`. The detail of some is not translated.
@@ -139,6 +145,10 @@ export enum Msg {
     directory-not-empty,
     versioning-would-change,
     done-not-loaded,
+    still-failing,
+    not-this-folder,
+    copy-gone,
+    not-a-limit,
     local-file,
     system,
     // About the file tree
@@ -169,6 +179,37 @@ export struct When {
     time: string,
 }
 
+export enum Tab { folders, devices, history }
+
+export enum ChangeKind { changed-here, deleted-here, received, deleted-there }
+
+// A line of the history
+export struct ChangeRow {
+    file: string,
+    // The folder and the directory in it
+    place: string,
+    // Which device has made a change that came from another one; empty when it is not known here.
+    device: string,
+    kind: ChangeKind,
+    is-dir: bool,
+    when: When,
+}
+
+// One of the two versions of a file
+export struct FileVersion {
+    name: string,
+    // There was an answer about it.
+    known: bool,
+    there: bool,
+    size: Size,
+    when: When,
+}
+
+export struct ItemFailure {
+    path: string,
+    error: string,
+}
+
 export struct CellData {
     state: CellState,
     // Below 100 while something is missing there.
@@ -194,6 +235,9 @@ export struct FolderRow {
     error: string,
     // Items that could not be synced, when Syncthing gives no other reason.
     failed-items: int,
+    // Its directory or the marker in it is not there.
+    missing: bool,
+    // How many conflict copies there are to show.
     size: Size,
     files: int,
     paused: bool,
@@ -242,8 +286,11 @@ export struct Peer {
 export struct Banner {
     kind: BannerKind,
     folder: string,
-    // The row of the folder, for `error`.
+    // The row of the folder, for `error` and `conflict`.
     row: int,
+    // The one with two versions
+    file: string,
+    missing: bool,
     device: string,
     error: string,
     failed-items: int,

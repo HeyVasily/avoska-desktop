@@ -2,6 +2,7 @@
 outside the application."""
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -115,7 +116,7 @@ class Desktop:
         self.env = dict(os.environ)
         if sys.platform == "darwin":
             self.env["HOME"] = self.home.name
-            # Every real home has it, and the autostart library creates only the directory below.
+            # Every real home has it.
             (Path(self.home.name) / "Library").mkdir()
         elif sys.platform == "win32":
             # Where the application keeps its file.
@@ -630,7 +631,8 @@ class LinuxDesktop(Desktop):
         menu = self.tray_property("Menu")
         layout = self.call(self.tray_item(), menu, "com.canonical.dbusmenu", "GetLayout",
                            GLib.Variant("(iias)", (0, -1, [])))[1]
-        return {entry[1]["label"].replace("__", "_"): (entry[0], entry[1].get("enabled", True))
+        # One underscore marks a shortcut and two are one in the text.
+        return {re.sub("_(.?)", r"\1", entry[1]["label"]): (entry[0], entry[1].get("enabled", True))
                 for entry in layout[2] if "label" in entry[1]}
 
     def choose_in_tray(self, label):

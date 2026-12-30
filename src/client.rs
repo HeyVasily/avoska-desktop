@@ -237,6 +237,54 @@ impl Client {
         Ok(events.unwrap_or_default())
     }
 
+    /// The changed files since the entry `since`. Syncthing keeps the last 1000 since its start.
+    pub fn changes(&self, since: u64) -> Result<Vec<Event>, Error> {
+        let query = [("since", &*since.to_string()), ("timeout", "0")];
+        let events: Option<Vec<Event>> = self.get("/rest/events/disk", &query, QUICK)?;
+        Ok(events.unwrap_or_default())
+    }
+
+    /// The file as this computer has it, or None when it does not.
+    pub fn file(&self, folder: &str, path: &str) -> Result<Option<FileVersion>, Error> {
+        let query = [("folder", folder), ("file", path)];
+        match self.get::<FileVersions>("/rest/db/file", &query, QUICK) {
+            Ok(it) => Ok(Some(it.local).filter(|it| !it.name.is_empty() && !it.deleted)),
+            // It says 404 about a folder that it does not know too.
+            Err(Error::Http(404, text)) if text.starts_with("No such object") => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The first items of the folder that could not be synced.
+    pub fn failures(&self, folder: &str) -> Result<Vec<ItemFailure>, Error> {
+        let query = [("folder", folder), ("perpage", "100")];
+        let answer: FolderFailures = self.get("/rest/folder/errors", &query, QUICK)?;
+        Ok(answer.errors)
+    }
+
+    /// Looks at the files of the folder now. The error is the one of the folder, if it has any. That
+    /// comes at once, but a scan can take hours: it goes on in Syncthing when nobody waits.
+    pub fn scan(&self, folder: &str) -> Result<(), Error> {
+        let request = self
+            .agent
+            .post(format!("{}/rest/db/scan", self.base))
+            .query("folder", folder)
+            .header("X-API-Key", &self.key.0)
+            .config()
+            .timeout_global(Some(Duration::from_secs(5)))
+            .build();
+        match request.send_empty() {
+            Err(ureq::Error::Timeout(ureq::Timeout::Global | ureq::Timeout::RecvResponse)) => {
+                Ok(())
+            }
+            answer => checked(answer).map(drop),
+        }
+    }
+
+    pub fn limits(&self) -> Result<Limits, Error> {
+        self.get("/rest/config/options", &[], QUICK)
+    }
+
     /// Direct children of `prefix` in the global tree of the folder.
     pub fn browse(&self, folder: &str, prefix: &str) -> Result<Vec<BrowseEntry>, Error> {
         let query = [("folder", folder), ("prefix", prefix), ("levels", "0")];
@@ -311,6 +359,11 @@ impl Client {
 
     pub(crate) fn delete_pending_folder(&self, folder: &str, device: &str) -> Result<(), Error> {
         self.delete("/rest/cluster/pending/folders", &[("folder", folder), ("device", device)])
+    }
+
+    pub(crate) fn patch_options(&self, change: &serde_json::Value) -> Result<(), Error> {
+        let request = self.agent.patch(format!("{}/rest/config/options", self.base));
+        self.send(request, &[], &change.to_string(), QUICK).map(drop)
     }
 
     fn delete(&self, path: &str, query: &[(&str, &str)]) -> Result<(), Error> {

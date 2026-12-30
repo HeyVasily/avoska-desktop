@@ -12,7 +12,6 @@ publish = false
 e2e-hooks = []
 
 [dependencies]
-auto-launch = "0.6.1"
 interprocess = "2.4"
 qrcodegen = "1.8"
 rfd = "0.18"
@@ -41,6 +40,9 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 notify-rust = "4.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.6"
 
 [build-dependencies]
 slint-build = "=1.19.1"

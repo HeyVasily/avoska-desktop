@@ -1,0 +1,227 @@
+import { ListView } from "std-widgets.slint";
+import { ChangeKind, ChangeRow, ConnState, DialogKind, FileVersion, FolderRow, ItemFailure } from "types.slint";
+import { Data } from "data.slint";
+import { Icons, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { Btn, Check, FocusFrame, Icon, Label, Line, Note, Paragraph } from "controls.slint";
+import { CursorList } from "lists.slint";
+
+component ChangeItem inherits Rectangle {
+    in property <ChangeRow> change;
+    in property <int> index;
+    accessible-role: list-item;
+    accessible-label: root.change.file;
+    accessible-description: detail.text + ", " + time.text;
+    accessible-item-index: root.index;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 8px;
+        spacing: 13px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 9px;
+                background: Theme.soft;
+                Icon {
+                    size: 20px;
+                    source: root.change.kind == ChangeKind.received ? Icons.download
+                        : root.change.kind != ChangeKind.changed-here ? Icons.close
+                        : root.change.is-dir ? Icons.folder : Icons.file;
+                    colorize: root.change.kind == ChangeKind.received || root.change.kind == ChangeKind.changed-here ? Theme.blue : Theme.sub;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            preferred-width: 0px;
+            Label {
+                text: root.change.file;
+                font-weight: 600;
+            }
+            detail := Label {
+                text: root.change.place + " · " + Strings.change(root.change);
+                font-size: 12.5px;
+                color: Theme.sub;
+            }
+        }
+        time := Label {
+            text: Strings.when(root.change.when);
+            font-size: 13px;
+            color: Theme.sub;
+            overflow: clip;
+        }
+    }
+}
+
+// The keyboard scrolls it. A row leads nowhere.
+export component ChangeList inherits CursorList {
+    in property <[ChangeRow]> changes;
+    label: @tr("History");
+    count: root.changes.length;
+    shown(row) => { list.ensure-row-visible(row, ScrollBehavior.instant); }
+    list := ListView {
+        accessible-role: none;
+        for change[index] in root.changes: Rectangle {
+            width: list.visible-width;
+            height: root.row-height;
+            ChangeItem {
+                change: change;
+                index: index;
+            }
+            if root.has-focus && root.at == index: FocusFrame { active: true; }
+            if index < root.changes.length - 1: Line {
+                y: parent.height - 1px;
+            }
+        }
+    }
+}
+
+component VersionItem inherits HorizontalLayout {
+    in property <image> icon;
+    in property <FileVersion> file;
+    accessible-role: text;
+    accessible-label: root.file.name + ", " + Strings.file-version(root.file);
+    padding-top: 9px;
+    padding-bottom: 9px;
+    spacing: 13px;
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 22px;
+            source: root.icon;
+            colorize: Theme.blue;
+        }
+    }
+    VerticalLayout {
+        spacing: 2px;
+        horizontal-stretch: 1;
+        Label {
+            text: root.file.name;
+            font-weight: 600;
+            wrap: char-wrap;
+            // Three lines
+            height: min(self.preferred-height, 60px);
+        }
+        Label {
+            text: Strings.file-version(root.file);
+            font-size: 12.5px;
+            color: Theme.sub;
+        }
+    }
+}
+
+// Both versions of a file. The application leaves them alone.
+export component ConflictBody inherits VerticalLayout {
+    in property <FolderRow> folder: Data.folders[Data.subject];
+    spacing: 8px;
+    Text {
+        text: @tr("The file was changed on two devices. Both versions are in the folder “{}”.", root.folder.label);
+        color: Theme.ink;
+        wrap: word-wrap;
+    }
+    if Data.conflict-place != "": Paragraph { text: Data.conflict-place; }
+    VerticalLayout {
+        VersionItem {
+            icon: Icons.file;
+            file: Data.conflict-file;
+        }
+        Line { }
+        VersionItem {
+            icon: Icons.copy;
+            file: Data.conflict-copy;
+        }
+    }
+    Note {
+        text: @tr("These are ordinary files. Compare them and move the changes that you need by hand. You can hide this message; both versions stay.");
+    }
+    if Data.other-conflicts > 0: HorizontalLayout {
+        alignment: start;
+        Check {
+            text: @tr("Hide the other {n} conflict of this folder too" | "Hide the other {n} conflicts of this folder too" % Data.other-conflicts);
+            checked: Data.hide-all-conflicts;
+            enabled: !Data.changing;
+            clicked => { Data.hide-all-conflicts = !Data.hide-all-conflicts; }
+        }
+    }
+}
+
+component FailureItem inherits VerticalLayout {
+    in property <ItemFailure> failure;
+    accessible-role: text;
+    accessible-label: root.failure.path + ": " + root.failure.error;
+    padding-top: 7px;
+    padding-bottom: 7px;
+    spacing: 2px;
+    Label {
+        text: root.failure.path;
+        font-weight: 600;
+    }
+    Label {
+        text: root.failure.error;
+        font-size: 12.5px;
+        color: Theme.sub;
+        wrap: word-wrap;
+    }
+}
+
+export component ProblemBody inherits VerticalLayout {
+    in property <FolderRow> folder: Data.folders[Data.subject];
+    spacing: 10px;
+    if root.folder.missing: Text {
+        text: @tr("Syncing is stopped. Check that the disk is connected and that the folder “{}” is in its place.", root.folder.label);
+        color: Theme.ink;
+        wrap: word-wrap;
+    }
+    if !root.folder.missing: Text {
+        text: root.folder.label;
+        color: Theme.ink;
+        font-weight: 600;
+        overflow: elide;
+    }
+    VerticalLayout {
+        spacing: 5px;
+        Label { text: @tr("Path on this computer"); }
+        Note { text: root.folder.path; }
+    }
+    if root.folder.error != "" || root.folder.failed-items > 0: Paragraph {
+        // The text of Syncthing, which has it only in English
+        text: root.folder.error != "" ? @tr("Syncthing says: {}", root.folder.error) : Strings.folder-error("", root.folder.failed-items);
+    }
+    if Data.failures.length > 0 && root.folder.error == "": Rectangle {
+        height: min(Data.failures.length * 54px, 216px);
+        vertical-stretch: 1;
+        list := ListView {
+            for failure[index] in Data.failures: FailureItem {
+                width: list.visible-width;
+                failure: failure;
+            }
+        }
+    }
+}
+
+export component IssueButtons inherits HorizontalLayout {
+    private property <bool> ready: !Data.changing && Data.connection == ConnState.connected;
+    private property <bool> missing: Data.folders[Data.subject].missing;
+    spacing: 12px;
+    if Data.dialog == DialogKind.problem && root.missing: Btn {
+        text: @tr("Choose directory…");
+        enabled: root.ready && !Data.picking;
+        clicked => { Data.pick-folder(); }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    Btn {
+        text: @tr("Cancel");
+        clicked => { Data.close-dialog(); }
+        init => { self.take-focus(); }
+    }
+    Btn {
+        text: Data.dialog == DialogKind.conflict ? @tr("Hide message") : @tr("Check again");
+        primary: true;
+        enabled: root.ready;
+        clicked => { Data.confirm(); }
+    }
+}

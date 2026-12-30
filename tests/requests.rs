@@ -1,19 +1,24 @@
 //! What happens between two requests, against a pretended Syncthing that the tests can stop there.
 
+use avoska_desktop::autostart::Login;
+use avoska_desktop::changes::Conflict;
 use avoska_desktop::client::{ApiKey, Client, Endpoint, Session};
-use avoska_desktop::edit::{self, Answer, DeviceChange, FolderChange, NewFolder, Origin};
+use avoska_desktop::edit::{
+    self, Answer, DeviceChange, FolderChange, LimitChange, NewFolder, Origin,
+};
 use avoska_desktop::gen_ui::FolderMode;
 use avoska_desktop::local::Local;
 use avoska_desktop::problem::Msg;
 use avoska_desktop::selection::Rules;
 use avoska_desktop::state::{Offer, Shared};
 use avoska_desktop::worker::{
-    self, Command, DeviceRef, FileCommand, FolderRef, OfferRef, Reply, apply,
+    self, Command, DeviceRef, FileCommand, FolderRef, OfferRef, Reply, SettingsChange, apply,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 /// Called before each answer with the request, such as `GET /rest/config`, and the configuration.
 /// False makes the request fail.
@@ -68,11 +73,25 @@ fn answer(
     let mut config = config.lock().unwrap();
     let done = hook(&target, &mut config);
     let shown = target.strip_prefix("GET /rest/config/devices/");
-    let is_unknown = shown.is_some_and(|id| {
-        config["devices"].as_array().unwrap().iter().all(|it| it["deviceID"] != id)
-    });
+    let is_file = target == "GET /rest/db/file";
+    let is_unknown = is_file
+        || shown.is_some_and(|id| {
+            config["devices"].as_array().unwrap().iter().all(|it| it["deviceID"] != id)
+        });
     let text = if !done {
         "refused".to_owned()
+    } else if is_file {
+        config["no file"].as_str().unwrap().to_owned()
+    } else if target == "GET /rest/config/options" {
+        let mut options =
+            json!({ "maxRecvKbps": 0, "maxSendKbps": 0, "limitBandwidthInLan": false });
+        for (key, value) in config["options"].as_object().into_iter().flatten() {
+            options[key] = value.clone();
+        }
+        options.to_string()
+    } else if target == "PATCH /rest/config/options" {
+        config["options"] = serde_json::from_slice(&body).unwrap();
+        String::new()
     } else if target == "GET /rest/cluster/pending/folders" && !config["offers"].is_null() {
         config["offers"].to_string()
     } else if target == "GET /rest/config/folders" {
@@ -267,7 +286,7 @@ fn change_device(
     let device = DeviceRef { syncthing: syncthing.into(), id: "NEW".into() };
     commands.send(Command::ChangeDevice { device, change }).unwrap();
     drop(commands);
-    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    worker::run(shared.clone(), &Login::default(), commands_rx, |it| replies.send(it).unwrap());
     let Reply::DeviceChanged { done, .. } = replies_rx.try_recv().unwrap() else {
         panic!("no answer")
     };
@@ -344,7 +363,7 @@ fn change_folder(fake: &Fake, change: FolderChange) -> (Result<Option<Msg>, Msg>
     let (replies, replies_rx) = mpsc::channel();
     commands.send(Command::ChangeFolder { folder: folder().1, change }).unwrap();
     drop(commands);
-    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    worker::run(shared.clone(), &Login::default(), commands_rx, |it| replies.send(it).unwrap());
     let Reply::FolderChanged { done, .. } = replies_rx.try_recv().unwrap() else {
         panic!("no answer")
     };
@@ -415,4 +434,88 @@ fn a_folder_that_appears_before_it_is_accepted_is_not_replaced() {
     let (done, requests) = answer(&fake(config, Box::new(|_, _| true)));
     assert_eq!(done, Ok(None));
     assert_eq!(requests[requests.len() - 2..], ["GET /rest/config", "POST /rest/config/folders"]);
+}
+
+/// Older versions do not know a paused folder.
+#[test]
+fn only_a_file_that_is_gone_ends_its_conflict() {
+    let copy = Conflict { folder: "f".into(), path: "a".into() };
+    let is_left_after = |text: &str| {
+        let (shared, _dir) = shared(json!({}));
+        let fake = fake(json!({ "no file": text }), Box::new(|_, _| true));
+        shared.set_client(Some(fake.session.clone()));
+        shared.state().history.conflicts.insert(copy.clone());
+        let (commands, commands_rx) = mpsc::channel();
+        commands.send(Command::ReadConflict { copy: copy.clone() }).unwrap();
+        drop(commands);
+        worker::run(shared.clone(), &Login::default(), commands_rx, drop);
+        !shared.state().history.conflicts.is_empty()
+    };
+    assert!(!is_left_after("No such object in the index"));
+    assert!(is_left_after("no such folder"));
+}
+
+/// Settings are saved one after another, and what comes after a failure is left.
+#[test]
+fn saved_settings_end_at_the_first_failure() {
+    // No system takes such a long name for a file or a value.
+    let login = Login { instance: Some("x".repeat(20_000)), ..Default::default() };
+    let save = |shared: &Arc<Shared>| {
+        let (commands, commands_rx) = mpsc::channel();
+        let (replies, replies_rx) = mpsc::channel();
+        let change = SettingsChange {
+            autostart: Some(true),
+            notifications: Some(false),
+            limits: LimitChange { receive: Some(5), send: None },
+        };
+        commands.send(Command::ChangeSettings { syncthing: "ONE".into(), change }).unwrap();
+        drop(commands);
+        worker::run(shared.clone(), &login, commands_rx, |it| replies.send(it).unwrap());
+        let Reply::SettingsChanged { settings, problem } = replies_rx.try_recv().unwrap() else {
+            panic!("no answer")
+        };
+        let limits = settings.limits.unwrap();
+        assert_eq!(limits.max_send_kbps, 0);
+        (limits.max_recv_kbps, settings.notifications, problem.unwrap().what)
+    };
+    let (with_file, _dir) = shared(json!({}));
+    let refuses = |request: &str, _: &mut Value| request != "PATCH /rest/config/options";
+    let refusing = fake(devices(false), Box::new(refuses));
+    with_file.set_client(Some(refusing.session.clone()));
+    let (limit, notifications, problem) = save(&with_file);
+    assert_eq!((limit, notifications), (0, true), "{problem:?}");
+    assert!(refusing.requests.lock().unwrap().contains(&"PATCH /rest/config/options".to_owned()));
+
+    let without_file = Arc::new(Shared::default());
+    let fake = fake(devices(false), Box::new(|_, _| true));
+    without_file.set_client(Some(fake.session.clone()));
+    assert_eq!(save(&without_file), (5, true, Msg::LocalFile));
+    assert_eq!(fake.config.lock().unwrap()["options"], json!({ "maxRecvKbps": 5 }));
+
+    with_file.set_client(Some(fake.session.clone()));
+    assert_eq!(save(&with_file), (5, false, Msg::System));
+}
+
+/// The window needs the state all the time, and Syncthing can take long.
+#[test]
+fn the_state_is_free_while_the_settings_are_read() {
+    let (shared, _dir) = shared(json!({}));
+    let (free, free_rx) = mpsc::channel();
+    let state = shared.clone();
+    let hook = move |_: &str, _: &mut Value| {
+        let (state, locked) = (state.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            drop(state.state());
+            let _ = locked.0.send(());
+        });
+        free.send(locked.1.recv_timeout(Duration::from_secs(2)).is_ok()).unwrap();
+        true
+    };
+    let fake = fake(devices(false), Box::new(hook));
+    shared.set_client(Some(fake.session.clone()));
+    let (commands, commands_rx) = mpsc::channel();
+    commands.send(Command::ReadSettings { dialog: 1 }).unwrap();
+    drop(commands);
+    worker::run(shared, &Login::default(), commands_rx, drop);
+    assert_eq!(free_rx.try_iter().collect::<Vec<_>>(), [true]);
 }

@@ -256,6 +256,48 @@ fn is_directory<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error
     Ok(kind == "FILE_INFO_TYPE_DIRECTORY")
 }
 
+/// `/rest/db/file`: what is known about one file. Both are missing when there is none.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct FileVersions {
+    pub local: FileVersion,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct FileVersion {
+    /// Empty when this computer does not have the file.
+    pub name: String,
+    pub size: u64,
+    pub modified: String,
+    pub deleted: bool,
+}
+
+/// `/rest/folder/errors`
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct FolderFailures {
+    #[serde(default, deserialize_with = "or_default")]
+    pub errors: Vec<ItemFailure>,
+}
+
+/// An item of a folder that could not be synced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct ItemFailure {
+    pub path: String,
+    pub error: String,
+}
+
+/// The part of `/rest/config/options` that the application shows. In KiB/s; 0 is without a limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Limits {
+    pub max_recv_kbps: i64,
+    pub max_send_kbps: i64,
+    /// They count between devices of the local network too.
+    pub limit_bandwidth_in_lan: bool,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Ignores {
     #[serde(default)]

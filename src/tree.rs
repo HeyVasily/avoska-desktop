@@ -1,6 +1,7 @@
 //! The file tree of one folder: directories are loaded one level at a time when they are opened
 //! and freed when they are closed. Only the rows on screen are ever turned into UI data.
 
+use crate::changes::original;
 use crate::display;
 use crate::gen_ui::{Size, TreeNote, TreeRow};
 use crate::selection::{Rules, is_expressible};
@@ -197,6 +198,7 @@ impl Inner {
             Content::Failed => TreeNote::Failed,
             _ if !expressible => TreeNote::UnusableName,
             _ if node.only_rule => TreeNote::NotElsewhere,
+            Content::File if original(&node.name).is_some() => TreeNote::ConflictCopy,
             _ => TreeNote::None,
         };
         let has_size = matches!(node.content, Content::File) && !node.only_rule;

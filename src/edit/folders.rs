@@ -1,7 +1,7 @@
 //! Adding, accepting, sharing and removing folders.
 
 use super::{folder_path, overlap, real_path};
-use crate::client::{Client, Session};
+use crate::client::{Client, Error, Session};
 use crate::gen_ui::FolderMode;
 use crate::place;
 use crate::problem::{Msg, Problem};
@@ -9,6 +9,7 @@ use crate::state::{Offer, folder_type};
 use crate::types::FolderConfig;
 use crate::worker::{FolderRef, OfferRef};
 use serde_json::{Value, json};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// What the user has chosen for a folder that is new on this computer.
@@ -42,6 +43,10 @@ pub enum FolderChange {
         to: FolderMode,
     },
     Resume,
+    /// Uses the directory to which the user has moved the files.
+    Move {
+        to: String,
+    },
     /// Only from Syncthing: the files stay.
     Remove,
 }
@@ -105,6 +110,12 @@ pub fn change_folder(
             seen(client, folder)?;
             client.patch_folder(&folder.id, &json!({ "paused": false }))?;
         }
+        FolderChange::Move { to } => {
+            let found = seen(client, folder)?;
+            let marker = found["markerName"].as_str().filter(|it| !it.is_empty());
+            check_moved(client, folder, marker.unwrap_or(".stfolder"), to)?;
+            client.patch_folder(&folder.id, &json!({ "path": to }))?;
+        }
         FolderChange::Remove => {
             seen(client, folder)?;
             client.delete_folder(&folder.id)?;
@@ -155,7 +166,16 @@ pub fn answer_offer(
     Ok(None)
 }
 
-fn same_syncthing(client: &Session, seen: &str) -> Result<(), Problem> {
+/// Looks again at a folder with a problem. The answer is the problem that it still has.
+pub fn check_folder(client: &Session, folder: &FolderRef) -> Result<(), Problem> {
+    seen(client, folder)?;
+    client.scan(&folder.id).map_err(|error| match error {
+        Error::Http(500, text) => Problem::new(Msg::StillFailing, text),
+        error => error.into(),
+    })
+}
+
+pub(super) fn same_syncthing(client: &Session, seen: &str) -> Result<(), Problem> {
     if client.own_id == seen { Ok(()) } else { Err(Msg::AnotherSyncthing.into()) }
 }
 
@@ -274,23 +294,44 @@ fn ignore_folder(
 /// Whether a new folder can be there. Returns the folders that there are.
 fn check_place(client: &Client, new: &NewFolder) -> Result<Vec<FolderConfig>, Problem> {
     let path = folder_path(client, &new.path)?;
+    let known = client.config()?.folders;
+    check_overlap(client, &path, known.iter())?;
+    let has_files = place::has_files(&path);
+    if has_files.map_err(|error| Problem::new(Msg::PathUnusable, error))? && !new.with_files {
+        return Err(Msg::DirectoryNotEmpty.into());
+    }
+    Ok(known)
+}
+
+/// Whether the directory has the files of this folder. In another one all files would count as deleted, on
+/// the other devices too, and Syncthing only looks whether there is a marker.
+fn check_moved(client: &Client, folder: &FolderRef, marker: &str, to: &str) -> Result<(), Problem> {
+    let path = folder_path(client, to)?;
+    let known = client.config()?.folders;
+    check_overlap(client, &path, known.iter().filter(|it| it.id != folder.id))?;
+    if !place::has_marker(&path, marker, &folder.id) {
+        return Err(Msg::NotThisFolder.into());
+    }
+    Ok(())
+}
+
+fn check_overlap<'a>(
+    client: &Client,
+    path: &Path,
+    folders: impl Iterator<Item = &'a FolderConfig>,
+) -> Result<(), Problem> {
     if !path.is_absolute() {
         return Err(Msg::PathNotFull.into());
     }
-    let known = client.config()?.folders;
-    let real = real_path(path.clone());
-    for folder in &known {
+    let real = real_path(path.into());
+    for folder in folders {
         // Two folders would write the same files, and one ignore file.
         if overlap(&real, &real_path(folder_path(client, &folder.path)?)) {
             let name = if folder.label.is_empty() { &folder.id } else { &folder.label };
             return Err(Problem::new(Msg::PathOverlaps, name));
         }
     }
-    let has_files = place::has_files(&path);
-    if has_files.map_err(|error| Problem::new(Msg::PathUnusable, error))? && !new.with_files {
-        return Err(Msg::DirectoryNotEmpty.into());
-    }
-    Ok(known)
+    Ok(())
 }
 
 /// The rest comes from the default folder, which is there for that. It must not decide with whom

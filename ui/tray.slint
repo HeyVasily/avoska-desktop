@@ -1,10 +1,11 @@
-import { ConnState, PauseAction, TrayKind } from "types.slint";
+import { ChangeRow, ConnState, PauseAction, TrayKind } from "types.slint";
 import { Strings } from "strings.slint";
 
 export component Tray inherits SystemTrayIcon {
     in property <TrayKind> kind;
     in property <ConnState> connection;
     in property <PauseAction> action;
+    in property <[ChangeRow]> changes;
     private property <string> status: Strings.tray(root.kind, root.connection);
 
     callback open();
@@ -14,7 +15,7 @@ export component Tray inherits SystemTrayIcon {
     icon: root.kind == TrayKind.idle || root.kind == TrayKind.waiting ? @image-url("icons/tray-idle.png")
         : root.kind == TrayKind.syncing ? @image-url("icons/tray-syncing.png")
         : root.kind == TrayKind.paused ? @image-url("icons/tray-paused.png")
-        : root.kind == TrayKind.error ? @image-url("icons/tray-error.png")
+        : root.kind == TrayKind.error || root.kind == TrayKind.conflict ? @image-url("icons/tray-error.png")
         : @image-url("icons/tray-offline.png");
     tooltip: "Avoska: " + root.status;
     title: "Avoska";
@@ -26,6 +27,11 @@ export component Tray inherits SystemTrayIcon {
             enabled: false;
         }
         MenuSeparator { }
+        for change in root.changes: MenuItem {
+            title: change.file + " · " + Strings.change(change);
+            enabled: false;
+        }
+        if root.changes.length > 0: MenuSeparator { }
         MenuItem {
             title: @tr("Open");
             activated => { root.open(); }

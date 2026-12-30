@@ -1,7 +1,8 @@
 //! Where a folder goes on this computer.
 
 use crate::display;
-use std::io;
+use std::fs::{DirEntry, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 /// What Syncthing keeps in a folder for itself and never syncs.
@@ -71,9 +72,89 @@ pub fn has_files(directory: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether the marker in the directory names the folder with this ID and no other one. Syncthing keeps
+/// the name in a small text; markers of older versions have none.
+pub fn has_marker(directory: &Path, marker: &str, folder: &str) -> bool {
+    // A separator at its end would lead through a link.
+    let mut parts = Path::new(marker).components();
+    let (Some(Component::Normal(marker)), None) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let marker = directory.join(marker);
+    // The files of a link are somewhere else.
+    if !marker.symlink_metadata().is_ok_and(|it| it.is_dir()) {
+        return false;
+    }
+    let Ok(entries) = marker.read_dir() else { return false };
+    let texts: Vec<_> = entries.flatten().filter_map(|it| marker_text(&it)).collect();
+    let names =
+        texts.iter().flat_map(|it| it.lines()).filter_map(|it| it.strip_prefix("folderID: "));
+    let mut names = names.peekable();
+    names.peek().is_some() && names.all(|it| it == folder)
+}
+
+/// The text in a marker that names its folder. Anybody can have put something else there.
+fn marker_text(entry: &DirEntry) -> Option<String> {
+    const LONGEST: u64 = 4096;
+    let name = entry.file_name().into_string().ok()?;
+    let is_text = name.starts_with("syncthing-folder-") && name.ends_with(".txt");
+    // The type of a link is not the one of its target.
+    if !is_text || !entry.file_type().is_ok_and(|it| it.is_file()) {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(entry.path()).ok()?.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= LONGEST).then_some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_marker_that_names_the_folder_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let has = |folder| has_marker(dir.path(), ".stfolder", folder);
+        assert!(!has("a"));
+        let marker = dir.path().join(".stfolder");
+        std::fs::write(&marker, "folderID: a\n").unwrap();
+        assert!(!has("a"), "a file");
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::create_dir(&marker).unwrap();
+        assert!(!has("a"), "made by an older Syncthing");
+        let text = "# Text\n\nfolderID: a\n";
+        std::fs::write(marker.join("notes.txt"), text).unwrap();
+        let name = marker.join("syncthing-folder-1a2b3c.txt");
+        std::fs::write(&name, "folderID: a\n".to_owned() + &"x".repeat(4096)).unwrap();
+        assert!(!has("a"), "too long");
+        std::fs::write(&name, text.to_owned() + "folderID: b\n").unwrap();
+        assert!(!has("a") && !has("b"), "two names in one text");
+        std::fs::remove_file(&name).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(marker.join("notes.txt"), &name).unwrap();
+            assert!(!has("a"), "a link");
+            std::fs::remove_file(&name).unwrap();
+            // Reading it would never end.
+            assert!(std::process::Command::new("mkfifo").arg(&name).status().unwrap().success());
+            assert!(!has("a"), "a pipe");
+            std::fs::remove_file(&name).unwrap();
+        }
+        std::fs::write(&name, text).unwrap();
+        assert!(has("a") && !has("b"));
+        for (name, expected) in [(".stfolder/", true), ("./.stfolder", false), ("", false)] {
+            assert_eq!(has_marker(dir.path(), name, "a"), expected, "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&marker, dir.path().join("link")).unwrap();
+            for name in ["link", "link/", "link/."] {
+                assert!(!has_marker(dir.path(), name, "a"), "a link to a marker: {name}");
+            }
+        }
+        std::fs::write(marker.join("syncthing-folder-4d5e6f.txt"), "folderID: b\n").unwrap();
+        assert!(!has("a") && !has("b"), "two folders");
+    }
 
     #[test]
     fn a_name_from_another_device_is_one_plain_name() {

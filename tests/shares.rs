@@ -3,7 +3,7 @@
 mod common;
 
 use avoska_desktop::client::Session;
-use avoska_desktop::edit::{self, Answer, FolderChange, NewFolder};
+use avoska_desktop::edit::{self, Answer, FolderChange, LimitChange, NewFolder};
 use avoska_desktop::gen_ui::FolderMode;
 use avoska_desktop::problem::Msg;
 use avoska_desktop::state::Offer;
@@ -445,4 +445,73 @@ fn an_encrypted_offer_becomes_an_encrypted_folder_or_nothing() {
     assert_eq!(answer(&session, &offer, Answer::New(place)), Err(Msg::EncryptedOffer));
     assert_eq!(config(&two), before);
     assert_eq!(answer(&session, &offer, Answer::Dismiss), Ok(()));
+}
+
+#[test]
+fn a_folder_moves_only_to_its_own_files() {
+    let mut one = Syncthing::start();
+    one.write("a.txt", "text");
+    one.add_folder(&[]);
+    let other = one.dir.path().join("other");
+    one.request("POST", "/rest/config/folders", json!({ "id": "g", "path": other }));
+    wait_for("the marker of the other folder", || other.join(".stfolder").exists());
+    let (it, before) = (one.folder_ref("f"), config(&one));
+    let moved = one.dir.path().join("moved");
+    // A second after a scan Syncthing looks into the directory again, also without a watcher, and
+    // Windows does not rename one that is open.
+    one.stop();
+    std::fs::rename(one.folder_path(), &moved).unwrap();
+    one.run();
+    let session = one.session();
+    let to = |path: &Path| FolderChange::Move { to: path.to_str().unwrap().into() };
+
+    // The answer of Syncthing says what is wrong as soon as it has looked.
+    let failing = edit::check_folder(&session, &it).unwrap_err();
+    assert_eq!(failing.what, Msg::StillFailing);
+    assert!(failing.detail.contains("folder path missing"), "{failing:?}");
+
+    let empty = one.dir.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    assert_eq!(change(&session, &it, to(&empty)), Err(Msg::NotThisFolder));
+    assert_eq!(change(&session, &it, to(&other)), Err(Msg::PathOverlaps));
+    assert_eq!(change(&session, &it, to(&other.join("in it"))), Err(Msg::PathOverlaps));
+    let relative = FolderChange::Move { to: "moved".into() };
+    assert_eq!(change(&session, &it, relative), Err(Msg::PathNotFull));
+    // The files of a folder that this Syncthing had before.
+    let foreign = one.dir.path().join("foreign");
+    std::fs::create_dir_all(foreign.join(".stfolder")).unwrap();
+    let text = foreign.join(".stfolder/syncthing-folder-1a2b3c.txt");
+    std::fs::write(text, "# This directory is a marker.\n\nfolderID: g\n").unwrap();
+    assert_eq!(change(&session, &it, to(&foreign)), Err(Msg::NotThisFolder));
+    // One of an older Syncthing, or of a folder that nobody knows any more.
+    let nameless = one.dir.path().join("nameless");
+    std::fs::create_dir_all(nameless.join(".stfolder")).unwrap();
+    assert_eq!(change(&session, &it, to(&nameless)), Err(Msg::NotThisFolder));
+    assert_eq!(config(&one), before);
+
+    assert_eq!(change(&session, &it, to(&moved)), Ok(()));
+    let mut expected = before;
+    folder(&mut expected)["path"] = json!(moved);
+    assert_eq!(config(&one), expected);
+    edit::check_folder(&session, &one.folder_ref("f")).unwrap();
+    assert_eq!(std::fs::read_to_string(moved.join("a.txt")).unwrap(), "text");
+    assert_eq!(change(&session, &it, to(&moved)), Err(Msg::FolderMoved), "seen elsewhere");
+}
+
+#[test]
+fn a_speed_limit_changes_nothing_else() {
+    let one = Syncthing::start();
+    let session = one.session();
+    one.request("PATCH", "/rest/config/options", json!({ "maxSendKbps": 77 }));
+    let before = config(&one);
+    let limits = |receive, send| LimitChange { receive, send };
+    edit::set_limits(&session, &one.id(), &limits(Some(512), None)).unwrap();
+    let mut expected = before;
+    expected["options"]["maxRecvKbps"] = json!(512);
+    assert_eq!(config(&one), expected);
+    edit::set_limits(&session, &one.id(), &limits(None, Some(0))).unwrap();
+    expected["options"]["maxSendKbps"] = json!(0);
+    assert_eq!(config(&one), expected);
+    let other = edit::set_limits(&session, "ANOTHER", &limits(Some(1), None)).unwrap_err();
+    assert_eq!((other.what, config(&one)), (Msg::AnotherSyncthing, expected));
 }

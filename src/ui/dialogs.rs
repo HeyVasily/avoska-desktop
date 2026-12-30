@@ -1,6 +1,7 @@
 //! Which dialog is open and what it is about.
 
-use super::{Ui, with};
+use super::{Ui, joined, with};
+use crate::changes::Conflict;
 use crate::edit::NewFolder;
 use crate::gen_ui::{AppWindow, Data, DialogKind, FolderMode};
 use crate::problem::Msg;
@@ -25,6 +26,9 @@ pub struct Dialog {
     /// The device of a question about a share.
     pub device: String,
     pub offer: Option<OfferRef>,
+    pub conflict: Option<Conflict>,
+    /// The other conflicts of the folder that the dialog has counted.
+    pub others: Vec<Conflict>,
     /// What was asked for, until the user has said whether files in the directory are fine.
     pub new: Option<NewFolder>,
     /// Where a question was opened.
@@ -40,6 +44,8 @@ fn is_about_a_folder(kind: DialogKind) -> bool {
             | DialogKind::RevokeOffer
             | DialogKind::RemoveFolder
             | DialogKind::ResumeFolder
+            | DialogKind::Problem
+            | DialogKind::Conflict
     )
 }
 
@@ -86,6 +92,14 @@ impl Ui {
         let subject = subject.into();
         // Only the questions of the folder dialog look at it.
         self.present(Dialog { kind, subject, back: DialogKind::Folder, ..Default::default() }, row);
+        if kind == DialogKind::Settings {
+            self.fill_settings();
+        }
+    }
+
+    /// Whether the open dialog has this number.
+    pub fn is_number(&self, number: u64) -> bool {
+        self.dialog.borrow().as_ref().is_some_and(|it| it.number == number)
     }
 
     pub fn show_dialog(&self, kind: DialogKind, subject: &str, row: i32) {
@@ -132,7 +146,7 @@ impl Ui {
         self.window.invoke_hide_dialog();
         self.close_files();
         let data = self.data();
-        data.set_message("".into());
+        data.set_message(self.late.take());
         data.set_dialog(DialogKind::None);
         data.set_subject(-1);
         data.set_entered_id("".into());
@@ -150,9 +164,8 @@ impl Ui {
             if let Some(dialog) = &mut *self.dialog.borrow_mut() {
                 dialog.syncthing = own_id;
             }
-        } else if syncthing != own_id && kind != DialogKind::Settings {
-            self.close_dialog();
-            return self.show_problem(&Msg::AnotherSyncthing.into());
+        } else if syncthing != own_id {
+            return self.close_with(Msg::AnotherSyncthing);
         }
         let (row, gone) = if is_about_a_folder(kind) {
             let row = self.rows.folder(&subject);
@@ -160,8 +173,11 @@ impl Ui {
                 // Its own question has removed it.
                 return self.close_dialog();
             }
-            // The files belong to a directory and follow it themselves.
-            let is_moved = kind != DialogKind::Files && self.seen_folder(&subject) != open.folder;
+            // The files belong to a directory and follow it themselves. The dialog about a problem can
+            // move the folder itself.
+            let is_asked = self.asked.get() == Some(open.number);
+            let follows = kind == DialogKind::Files || (kind == DialogKind::Problem && is_asked);
+            let is_moved = !follows && self.seen_folder(&subject) != open.folder;
             if row.is_some() && is_moved {
                 (None, Msg::FolderMoved)
             } else {
@@ -189,9 +205,10 @@ impl Ui {
         }
     }
 
-    fn close_with(&self, what: Msg) {
+    pub fn close_with(&self, what: Msg) {
         self.close_dialog();
-        self.show_problem(&what.into());
+        let data = self.data();
+        data.set_message(joined(&data.get_message(), &self.text(&what.into())));
     }
 
     /// Lets the user choose the directory for the folder of the dialog.
@@ -205,10 +222,10 @@ impl Ui {
             let path = picked.await;
             ui.data().set_picking(false);
             // Closing the dialog meanwhile is a change of mind.
-            let is_open = ui.dialog.borrow().as_ref().is_some_and(|it| it.number == number);
-            let Some(path) = path.filter(|_| is_open) else { return };
+            let Some(path) = path.filter(|_| ui.is_number(number)) else { return };
             // A replacement character would name another directory.
             match path.to_str() {
+                Some(text) if ui.is_open(DialogKind::Problem) => ui.move_open_folder(text.into()),
                 Some(text) => ui.data().set_new_folder_path(text.into()),
                 None => ui.show_problem(&Msg::PathNotText.into()),
             }

@@ -1,0 +1,103 @@
+import { AboutSlint, LineEdit } from "std-widgets.slint";
+import { ConnState } from "types.slint";
+import { Data } from "data.slint";
+import { Theme } from "theme.slint";
+import { Btn, Label, Line, Paragraph, SubTitle, Toggle } from "controls.slint";
+
+component LimitField inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> text <=> edit.text;
+    callback accepted <=> edit.accepted;
+    padding-left: 4px;
+    padding-right: 4px;
+    spacing: 10px;
+    Label {
+        text: root.label;
+        horizontal-stretch: 1;
+    }
+    edit := LineEdit {
+        width: 104px;
+        height: 34px;
+        horizontal-stretch: 0;
+        horizontal-alignment: right;
+        enabled: Data.limits-known && !Data.changing && Data.connection == ConnState.connected;
+        accessible-label: root.label;
+    }
+    Label {
+        text: @tr("KiB/s");
+        color: Theme.sub;
+        overflow: clip;
+    }
+}
+
+// Nothing is changed before Save.
+export component SettingsBody inherits VerticalLayout {
+    spacing: Theme.compact ? 5px : 8px;
+    Toggle {
+        height: Theme.compact ? 40px : 48px;
+        text: @tr("Start in the tray when I log in");
+        enabled: Data.autostart-known && !Data.changing;
+        checked: Data.start-at-login;
+        toggled(on) => { Data.start-at-login = on; }
+    }
+    Toggle {
+        height: Theme.compact ? 40px : 48px;
+        text: @tr("Show notifications");
+        enabled: !Data.changing;
+        checked: Data.show-notifications;
+        toggled(on) => { Data.show-notifications = on; }
+        // The one above is not enabled before the system has answered.
+        init => { self.take-focus(); }
+    }
+    SubTitle { text: @tr("Speed limits"); }
+    Paragraph {
+        text: @tr("0 means no limit.") + (Data.limits-known && !Data.limits-in-lan ? " " + @tr("The limits do not apply in the local network.") : "");
+    }
+    LimitField {
+        label: @tr("Receiving");
+        text <=> Data.limit-in;
+        accepted => { Data.save-settings(); }
+    }
+    LimitField {
+        label: @tr("Sending");
+        text <=> Data.limit-out;
+        accepted => { Data.save-settings(); }
+    }
+    Line { }
+    // In the smallest window a message needs its place.
+    if !Theme.compact || Data.message == "": HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            SubTitle { text: @tr("About"); }
+            Text {
+                text: @tr("Avoska Desktop {}", Data.app-version);
+                color: Theme.ink;
+            }
+            Paragraph { text: @tr("Desktop client for Syncthing, licensed under MPL-2.0."); }
+            Paragraph {
+                text: Data.syncthing-version == "" ? @tr("Syncthing: not connected") : @tr("Syncthing {}", Data.syncthing-version);
+            }
+        }
+        AboutSlint {
+            width: 150px;
+            height: 116px;
+        }
+    }
+}
+
+export component SettingsButtons inherits HorizontalLayout {
+    spacing: 12px;
+    Btn {
+        text: @tr("Cancel");
+        clicked => { Data.close-dialog(); }
+    }
+    Btn {
+        text: @tr("Save");
+        primary: true;
+        enabled: !Data.changing;
+        clicked => { Data.save-settings(); }
+    }
+}

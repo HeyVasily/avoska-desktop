@@ -4,17 +4,19 @@
 mod devices;
 mod dialogs;
 mod files;
+mod issues;
 mod placement;
 mod rows;
+mod settings;
 mod shares;
 
 use crate::display;
 use crate::edit::Origin;
 use crate::events::{Ctl, Notice};
-use crate::gen_ui::{AppWindow, Data, DialogKind, Strings, Tray};
+use crate::gen_ui::{AppWindow, ChangeRow, Data, DialogKind, Strings, Tray};
 use crate::problem::Problem;
 use crate::shell;
-use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState, short_id};
+use crate::state::{ConnState, PauseAction, Shared, TrayKind, short_id};
 use crate::statelog;
 use crate::tree::size;
 use crate::types::{Discovered, Traffic};
@@ -24,7 +26,7 @@ use files::Files;
 use rows::Rows;
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
-use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, SharedString};
+use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -38,7 +40,6 @@ const TRAFFIC_INTERVAL: Duration = Duration::from_secs(3);
 pub struct Ui {
     pub window: AppWindow,
     tray: RefCell<Option<Tray>>,
-    tray_state: RefCell<TrayState>,
     shared: Arc<Shared>,
     commands: Sender<Command>,
     file_commands: Sender<FileCommand>,
@@ -68,6 +69,9 @@ pub struct Ui {
     origin: Cell<Origin>,
     /// The name and the owner with which the fields were filled.
     names: RefCell<(String, String)>,
+    settings: RefCell<settings::Shown>,
+    /// The message that waits until no dialog is open.
+    late: RefCell<SharedString>,
     /// The connection that the window has last seen.
     seen_connect: Cell<u64>,
 }
@@ -109,6 +113,10 @@ fn is_wayland(window: &slint::winit_030::winit::window::Window) -> bool {
     handle.is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)))
 }
 
+fn joined(one: &str, two: &str) -> SharedString {
+    if one.is_empty() { two.into() } else { format!("{one}\n{two}").into() }
+}
+
 impl Ui {
     pub fn new(
         shared: Arc<Shared>,
@@ -116,11 +124,9 @@ impl Ui {
         file_commands: Sender<FileCommand>,
         ctl: Sender<Ctl>,
     ) -> Result<Rc<Self>, slint::PlatformError> {
-        let tray_state = shared.state().tray();
         let ui = Rc::new(Self {
             window: AppWindow::new()?,
             tray: RefCell::default(),
-            tray_state: RefCell::new(tray_state),
             shared,
             commands,
             file_commands,
@@ -141,6 +147,8 @@ impl Ui {
             visit: Cell::default(),
             origin: Cell::default(),
             names: RefCell::default(),
+            settings: RefCell::default(),
+            late: RefCell::default(),
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
@@ -158,6 +166,7 @@ impl Ui {
         data.set_requests(ModelRc::from(ui.rows.requests.clone()));
         data.set_declined(ModelRc::from(ui.rows.declined.clone()));
         data.set_nearby(ModelRc::from(ui.rows.nearby.clone()));
+        data.set_history(ModelRc::from(ui.rows.history.clone()));
         data.set_tree(ModelRc::from(ui.files.tree.clone()));
         data.set_app_version(env!("CARGO_PKG_VERSION").into());
 
@@ -171,12 +180,13 @@ impl Ui {
         data.on_cursor_moved(|row, column| {
             statelog::log("cursor", || json!({ "row": row, "column": column }));
         });
-        let commands = ui.commands.clone();
-        data.on_autostart_toggled(move |on| drop(commands.send(Command::SetAutostart(on))));
+        data.on_tab_opened(|tab| statelog::log("tab", || json!({ "tab": format!("{tab:?}") })));
         files::connect(&ui, &data);
         dialogs::connect(&ui, &data);
         devices::connect(&ui, &data);
         shares::connect(&ui, &data);
+        issues::connect(&ui, &data);
+        settings::connect(&ui, &data);
         let weak = Rc::downgrade(&ui);
         ui.window.window().on_close_requested(move || match weak.upgrade() {
             Some(ui) => ui.close_requested(),
@@ -200,6 +210,15 @@ impl Ui {
     /// Shows the message in the open dialog, or else in the window, until it is dismissed.
     fn show_problem(&self, problem: &Problem) {
         self.data().set_message(self.text(problem));
+    }
+
+    /// Shows a problem that the open dialog has not asked for when the dialog is closed.
+    fn show_later(&self, problem: &Problem) {
+        if self.dialog.borrow().is_none() {
+            return self.show_problem(problem);
+        }
+        let late = joined(&self.late.take(), &self.text(problem));
+        self.late.replace(late);
     }
 
     fn send(&self, command: Command) {
@@ -298,12 +317,26 @@ impl Ui {
         Ok(tray)
     }
 
+    /// After a change of the state that the event thread has not made.
+    fn follow_tray(&self) {
+        if self.shared.is_tray_new() {
+            self.update_tray();
+        }
+    }
+
     fn update_tray(&self) {
-        let state = self.tray_state.borrow();
+        let state = self.shared.state().tray();
         if let Some(tray) = &*self.tray.borrow() {
             tray.set_kind(state.kind);
             tray.set_connection(state.conn);
             tray.set_action(state.action);
+            let text = |text: &str| shell::menu_text(text).into();
+            let changes = state.changes.iter().map(|it| ChangeRow {
+                file: text(&it.file),
+                device: text(&it.device),
+                ..it.clone()
+            });
+            tray.set_changes(Rc::new(changes.collect::<VecModel<_>>()).into());
         }
     }
 
@@ -341,10 +374,7 @@ impl Ui {
         match notice {
             Notice::Changed if self.shared.is_visible() => self.refresh(),
             Notice::Changed => {}
-            Notice::Tray(state) => {
-                self.tray_state.replace(state);
-                self.update_tray();
-            }
+            Notice::Tray => self.update_tray(),
             Notice::Failed(failure) => {
                 let strings = self.strings();
                 let items = failure.failed_items.try_into().unwrap_or(i32::MAX);
@@ -370,12 +400,15 @@ impl Ui {
             Notice::Unreachable(problem) => {
                 self.notify(self.strings().invoke_unreachable_title(), self.text(&problem));
             }
-            Notice::NotSaved(problem) if self.shared.is_visible() => self.show_problem(&problem),
+            Notice::NotSaved(problem) if self.shared.is_visible() => self.show_later(&problem),
             Notice::NotSaved(problem) => self.notify("Avoska".into(), self.text(&problem)),
         }
     }
 
     fn notify(&self, title: SharedString, text: SharedString) {
+        if self.shared.state().muted {
+            return;
+        }
         self.send(Command::Notify { title: title.into(), text: text.into() });
     }
 
@@ -405,6 +438,10 @@ impl Ui {
             self.follow_dialog();
             let reconnected = self.seen_connect.replace(connects) != connects;
             self.follow_files(reconnected);
+            if reconnected && self.is_open(DialogKind::Settings) {
+                // The limits were not known before.
+                self.read_settings();
+            }
         }
     }
 
@@ -459,7 +496,10 @@ impl Ui {
             Reply::Paused(done) => {
                 self.pausing.set(false);
                 statelog::log("paused", || json!({ "ok": done.is_ok() }));
-                self.changed(done.err());
+                self.changed(None);
+                if let Err(problem) = done {
+                    self.show_later(&problem);
+                }
             }
             Reply::FolderAdded(done) => self.folder_added(done),
             Reply::FolderChanged { change, done, .. } => self.folder_changed(&change, done),
@@ -475,15 +515,13 @@ impl Ui {
                     self.measured(traffic);
                 }
             }
-            Reply::Autostart(state) => {
-                self.data().set_autostart_known(true);
-                match state {
-                    Ok(on) => {
-                        self.data().set_autostart(on);
-                        statelog::log("autostart", || json!({ "on": on }));
-                    }
-                    Err(problem) => self.show_problem(&problem),
-                }
+            Reply::Conflict { copy, versions } => self.versions_read(&copy, versions),
+            Reply::ConflictsDismissed(done) => self.conflicts_hidden(done),
+            Reply::Failures { folder, items } => self.failures_read(&folder, items),
+            Reply::FolderChecked(done) => self.folder_checked(done),
+            Reply::Settings { dialog, settings } => self.settings_read(dialog, &settings),
+            Reply::SettingsChanged { settings, problem } => {
+                self.settings_changed(&settings, problem);
             }
         }
     }

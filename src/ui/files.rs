@@ -198,8 +198,10 @@ impl Ui {
             }
         }
         drop(edits);
-        if let Some(error) = error {
-            self.show_problem(&error);
+        match error {
+            Some(error) if self.is_current(folder) => self.show_problem(&error),
+            Some(error) => self.show_later(&error),
+            None => {}
         }
         if self.is_current(folder) {
             self.files.saved_in_pause.set(saved);

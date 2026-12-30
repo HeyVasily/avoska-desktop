@@ -31,6 +31,16 @@ fn another_server_on_the_port_is_not_taken_for_syncthing() {
 }
 
 #[test]
+fn a_scan_that_takes_long_is_no_failure() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint { addr: listener.local_addr().unwrap(), key: ApiKey::new("k") };
+    // It connects, and the answer does not come.
+    assert!(Client::new(&endpoint).scan("f").is_ok());
+    drop(listener);
+    assert!(Client::new(&endpoint).scan("f").is_err());
+}
+
+#[test]
 fn one_level_at_a_time_with_unusual_names() {
     let syncthing = Syncthing::start();
     for name in ["b.txt", "A.txt", "dir/sub/deep.txt", "dir/a&b=c #1.txt", "dir/100%+.txt"] {

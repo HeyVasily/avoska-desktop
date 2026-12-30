@@ -2,12 +2,16 @@
 //! for the files, where a request can take long, and one for all the rest. Each has its own type of
 //! commands, so that all changes of the configuration wait for each other.
 
+use crate::autostart::Login;
+use crate::changes::{Conflict, original};
 use crate::client::{Client, Session};
-use crate::edit::{Answer, DeviceChange, FolderChange, NewFolder};
+use crate::edit::{Answer, DeviceChange, FolderChange, LimitChange, NewFolder};
 use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
 use crate::state::{Offer, Shared};
-use crate::types::{BrowseEntry, Discovered, FolderConfig, Ignores, Traffic};
+use crate::types::{
+    BrowseEntry, Discovered, FileVersion, FolderConfig, Ignores, ItemFailure, Limits, Traffic,
+};
 use crate::{edit, shell, statelog};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -60,6 +64,7 @@ pub enum FileCommand {
     },
 }
 
+#[derive(Debug)]
 pub enum Command {
     /// Pauses all other devices.
     Pause,
@@ -92,12 +97,56 @@ pub enum Command {
         device: DeviceRef,
         change: DeviceChange,
     },
-    ReadAutostart,
-    SetAutostart(bool),
+    /// Reads both versions of the file. A copy that is not there any more is no conflict.
+    ReadConflict {
+        copy: Conflict,
+    },
+    DismissConflicts(Vec<Conflict>),
+    /// Which items could not be synced.
+    ReadFailures {
+        folder: String,
+    },
+    /// Looks again whether the problem of the folder is over.
+    CheckFolder {
+        folder: FolderRef,
+    },
+    ReadSettings {
+        /// The number of the dialog that asks.
+        dialog: u64,
+    },
+    ChangeSettings {
+        /// The own ID of the Syncthing whose limits were shown.
+        syncthing: String,
+        change: SettingsChange,
+    },
     Notify {
         title: String,
         text: String,
     },
+}
+
+/// What the user has changed in the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsChange {
+    pub autostart: Option<bool>,
+    pub notifications: Option<bool>,
+    pub limits: LimitChange,
+}
+
+/// The settings that are in effect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub autostart: Result<bool, Problem>,
+    pub notifications: bool,
+    /// None when Syncthing did not answer.
+    pub limits: Option<Limits>,
+}
+
+/// A file and its conflict copy, as they are on this computer. None is one that is not there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub file: Option<FileVersion>,
+    pub copy: Option<FileVersion>,
 }
 
 #[derive(Debug)]
@@ -147,7 +196,25 @@ pub enum Reply {
     },
     /// None when Syncthing did not answer.
     Traffic(Option<Traffic>),
-    Autostart(Result<bool, Problem>),
+    Conflict {
+        copy: Conflict,
+        versions: Result<Versions, Problem>,
+    },
+    ConflictsDismissed(Result<(), Problem>),
+    Failures {
+        folder: String,
+        items: Vec<ItemFailure>,
+    },
+    FolderChecked(Result<(), Problem>),
+    Settings {
+        /// The number of the dialog that has asked.
+        dialog: u64,
+        settings: Settings,
+    },
+    SettingsChanged {
+        settings: Settings,
+        problem: Option<Problem>,
+    },
 }
 
 /// The saved selection of a folder.
@@ -203,12 +270,7 @@ pub fn run_files(shared: Arc<Shared>, commands: Receiver<FileCommand>, reply: im
     }
 }
 
-pub fn run(
-    shared: Arc<Shared>,
-    app_name: &str,
-    commands: Receiver<Command>,
-    reply: impl Fn(Reply),
-) {
+pub fn run(shared: Arc<Shared>, login: &Login, commands: Receiver<Command>, reply: impl Fn(Reply)) {
     for command in commands {
         match command {
             Command::Pause => {
@@ -252,13 +314,73 @@ pub fn run(
                     changed(&shared, |it| edit::change_device(&shared, it, &device, &change));
                 reply(Reply::DeviceChanged { id: device.id, change, done });
             }
-            Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
-            Command::SetAutostart(on) => {
-                reply(Reply::Autostart(system(shell::set_autostart(app_name, on))))
+            Command::ReadConflict { copy } => {
+                let versions = session(&shared).and_then(|it| versions(&it, &copy));
+                if versions.as_ref().is_ok_and(|it| it.copy.is_none()) {
+                    // The history of Syncthing is short, so the deletion can be missing in it.
+                    shared.state().history.conflicts.remove(&copy);
+                }
+                reply(Reply::Conflict { copy, versions });
+            }
+            Command::DismissConflicts(conflicts) => {
+                reply(Reply::ConflictsDismissed(edit::dismiss_conflicts(&shared, &conflicts)));
+            }
+            Command::ReadFailures { folder } => {
+                let items = shared.client().and_then(|it| it.failures(&folder).ok());
+                reply(Reply::Failures { folder, items: items.unwrap_or_default() });
+            }
+            Command::CheckFolder { folder } => {
+                let done = session(&shared).and_then(|it| edit::check_folder(&it, &folder));
+                reply(Reply::FolderChecked(done));
+            }
+            Command::ReadSettings { dialog } => {
+                reply(Reply::Settings { dialog, settings: settings(&shared, login) });
+            }
+            Command::ChangeSettings { syncthing, change } => {
+                let done = change_settings(&shared, login, &syncthing, &change);
+                let settings = settings(&shared, login);
+                reply(Reply::SettingsChanged { settings, problem: done.err() });
             }
             Command::Notify { title, text } => shell::notify(title, text),
         }
     }
+}
+
+fn settings(shared: &Shared, login: &Login) -> Settings {
+    // Not in the expression below: the state would be locked until Syncthing answers.
+    let notifications = !shared.state().muted;
+    Settings {
+        autostart: login.is_on().map_err(system),
+        notifications,
+        limits: shared.client().and_then(|it| it.limits().ok()),
+    }
+}
+
+/// Stops at the first problem. What needs the network comes first, as it is the most likely to fail.
+fn change_settings(
+    shared: &Shared,
+    login: &Login,
+    syncthing: &str,
+    change: &SettingsChange,
+) -> Result<(), Problem> {
+    if change.limits != LimitChange::default() {
+        edit::set_limits(&session(shared)?, syncthing, &change.limits)?;
+    }
+    if let Some(on) = change.notifications {
+        edit::set_notifications(shared, on)?;
+    }
+    if let Some(on) = change.autostart {
+        login.switch(on).map_err(system)?;
+    }
+    Ok(())
+}
+
+fn versions(client: &Client, copy: &Conflict) -> Result<Versions, Problem> {
+    let file = original(&copy.path).unwrap_or_default();
+    Ok(Versions {
+        file: client.file(&copy.folder, &file)?,
+        copy: client.file(&copy.folder, &copy.path)?,
+    })
 }
 
 /// The ID in its usual form.
@@ -283,8 +405,8 @@ fn changed(
     done.map(|problem| problem.or(not_loaded))
 }
 
-fn system<T>(done: Result<T, String>) -> Result<T, Problem> {
-    done.map_err(|error| Problem::new(Msg::System, error))
+fn system(error: std::io::Error) -> Problem {
+    Problem::new(Msg::System, error)
 }
 
 /// Changes the configuration and loads it again, so that the reply finds the change in the state.

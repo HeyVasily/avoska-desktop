@@ -1,4 +1,4 @@
-import { Banner, BannerKind, CellData, CellLock, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellLock, CellState, ChangeKind, ChangeRow, ConnState, DeviceRow, FileVersion, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
 
 // Texts that depend on a state, also for notifications, which Rust sends.
 export global Strings {
@@ -37,7 +37,9 @@ export global Strings {
 
     pure public function row(row: FolderRow) -> string {
         row.state == RowState.starting ? @tr("Starting")
+            : row.state == RowState.error && row.missing ? @tr("No folder")
             : row.state == RowState.error ? @tr("Problem")
+            : row.state == RowState.conflict ? @tr("Two versions")
             : row.state == RowState.paused ? @tr("Paused")
             : row.state == RowState.syncing ? @tr("Syncing {}", root.percent(row.percent))
             : row.state == RowState.scanning ? @tr("Scanning")
@@ -96,6 +98,22 @@ export global Strings {
             : ""
     }
 
+    // The history and conflicts
+
+    pure public function change(change: ChangeRow) -> string {
+        change.kind == ChangeKind.changed-here ? @tr("changed here")
+            : change.kind == ChangeKind.deleted-here ? @tr("deleted here")
+            : change.kind == ChangeKind.received && change.device == "" ? @tr("changed on another device")
+            : change.kind == ChangeKind.received ? @tr("changed on {}", change.device)
+            : change.device == "" ? @tr("deleted on another device")
+            : @tr("deleted on {}", change.device)
+    }
+
+    pure public function file-version(file: FileVersion) -> string {
+        !file.known ? "…" : !file.there ? @tr("Not there any more")
+            : root.when(file.when) + " · " + root.size(file.size)
+    }
+
     // Devices
 
     // Added here and never connected so far
@@ -142,7 +160,9 @@ export global Strings {
             : banner.kind == BannerKind.offline ? @tr("{} is offline", banner.device)
             : banner.kind == BannerKind.behind ? @tr("Not everything is up to date")
             : banner.kind == BannerKind.paused ? @tr("Syncing is paused")
+            : banner.kind == BannerKind.error && banner.missing ? @tr("Folder not found: {}", banner.folder)
             : banner.kind == BannerKind.error ? @tr("Problem with {}", banner.folder)
+            : banner.kind == BannerKind.conflict ? @tr("Two versions of a file")
             : banner.kind == BannerKind.waiting-answer ? @tr("Waiting for an answer")
             : banner.kind == BannerKind.not-shared ? @tr("Nothing is shared yet")
             : banner.kind == BannerKind.no-devices ? @tr("No other devices")
@@ -157,7 +177,9 @@ export global Strings {
             : banner.kind == BannerKind.behind ? @tr("The other devices have changes that are not in {}.", banner.folder)
             : banner.kind == BannerKind.paused && action == PauseAction.resume ? @tr("New changes are not transferred.")
             : banner.kind == BannerKind.paused ? @tr("It was paused in Syncthing. Resume it there.")
+            : banner.kind == BannerKind.error && banner.missing ? @tr("Check the path to the folder on this computer.")
             : banner.kind == BannerKind.error ? root.folder-error(banner.error, banner.failed-items)
+            : banner.kind == BannerKind.conflict ? @tr("The folder “{0}” has a conflict copy of the file “{1}”.", banner.folder, banner.file)
             : banner.kind == BannerKind.waiting-answer ? @tr("The other devices have not accepted the folders yet.")
             : banner.kind == BannerKind.not-shared ? @tr("The folders are only on this computer.")
             : banner.kind == BannerKind.folders-paused ? @tr("Open a folder to resume it.")
@@ -182,6 +204,7 @@ export global Strings {
             : kind == TrayKind.syncing ? @tr("Syncing")
             : kind == TrayKind.paused ? @tr("Paused")
             : kind == TrayKind.error ? @tr("A folder has a problem")
+            : kind == TrayKind.conflict ? @tr("Two versions of a file")
             : @tr("Up to date")
     }
 
@@ -224,6 +247,7 @@ export global Strings {
         note == TreeNote.failed ? @tr("could not be loaded, open again to retry")
             : note == TreeNote.unusable-name ? @tr("this name cannot be used in an ignore rule")
             : note == TreeNote.not-elsewhere ? @tr("not on other devices")
+            : note == TreeNote.conflict-copy ? @tr("conflict copy")
             : ""
     }
 
@@ -269,6 +293,10 @@ export global Strings {
             : what == Msg.device-known ? @tr("This device is in the list already.")
             : what == Msg.versioning-would-change ? @tr("Syncthing would also change the file versioning of the folder {}, so nothing was done. Decline the request for now instead.", detail)
             : what == Msg.done-not-loaded ? @tr("The change was made, but Syncthing did not answer after it.")
+            : what == Msg.still-failing ? @tr("The folder still has the problem: {}", detail)
+            : what == Msg.not-this-folder ? @tr("This directory cannot be recognised as this folder, so nothing was changed. If it is the right one, set the path in Syncthing itself.")
+            : what == Msg.copy-gone ? @tr("The conflict copy is not there any more.")
+            : what == Msg.not-a-limit ? @tr("Enter a whole number from 0 to 9,999,999.")
             : what == Msg.request-gone ? @tr("This request is not open any more.")
             : what == Msg.offer-gone ? @tr("This offer is not open any more.")
             : what == Msg.offer-changed ? @tr("The offer has changed. Nothing was done; open it again.")

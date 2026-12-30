@@ -102,10 +102,11 @@ component TreeRowView inherits Rectangle {
             color: root.data.check == 0 ? Theme.sub : Theme.ink;
         }
         Label {
-            text: root.data.note != TreeNote.none ? Strings.tree-note(root.data.note)
-                : root.data.has-size ? Strings.size(root.data.size) : "";
+            text: (root.data.note != TreeNote.none ? Strings.tree-note(root.data.note) : "")
+                + (root.data.note == TreeNote.conflict-copy && root.data.has-size ? " · " : "")
+                + (root.data.has-size && (root.data.note == TreeNote.none || root.data.note == TreeNote.conflict-copy) ? Strings.size(root.data.size) : "");
             font-size: 13px;
-            color: Theme.sub;
+            color: root.data.note == TreeNote.conflict-copy ? Theme.amber : Theme.sub;
         }
     }
 }

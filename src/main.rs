@@ -1,12 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use avoska_desktop::autostart::Login;
 use avoska_desktop::events::Watcher;
 use avoska_desktop::local::{self, Local};
 use avoska_desktop::locate::Locator;
 use avoska_desktop::shell::{self, Instance};
 use avoska_desktop::state::Shared;
 use avoska_desktop::ui::{self, Ui};
-use avoska_desktop::worker::{self, Command};
+use avoska_desktop::worker;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -80,10 +81,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (files_tx, files_rx) = mpsc::channel();
     let (ctl_tx, ctl_rx) = mpsc::channel();
     let ui = Ui::new(shared.clone(), command_tx.clone(), files_tx, ctl_tx)?;
-    // This also tells whether the switch in the settings is on.
-    command_tx.send(Command::ReadAutostart)?;
 
     let notify = Box::new(|notice| ui::post(|ui| ui.on_notice(notice)));
+    let login =
+        Login { syncthing_home: options.syncthing_home.clone(), instance: options.instance };
     let watcher =
         Watcher::new(shared.clone(), Locator::new(options.syncthing_home), ctl_rx, notify);
     thread::Builder::new().name("st-events".into()).spawn(|| watcher.run())?;
@@ -94,7 +95,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .spawn(move || worker::run_files(files, files_rx, reply))?;
     thread::Builder::new()
         .name("st-config".into())
-        .spawn(move || worker::run(shared, &app_name, command_rx, reply))?;
+        .spawn(move || worker::run(shared, &login, command_rx, reply))?;
     thread::Builder::new().name("instance".into()).spawn(|| {
         shell::serve(listener, |command| match command {
             shell::SHOW => ui::post(|ui| ui.show()),
@@ -108,7 +109,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     if options.hidden {
-        ui.start_hidden([1, 2, 4, 8, 16].into_iter());
+        // About four minutes: the login of a slow computer takes long.
+        ui.start_hidden([1, 2, 4, 8].into_iter().chain(std::iter::repeat_n(15, 15)));
     } else {
         ui.tray_ready();
         ui.show();
