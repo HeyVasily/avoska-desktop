@@ -106,8 +106,9 @@ the clipboard, so run them on a disposable machine. A check that the machine doe
 reported as BLOCKED, and the run fails unless `ACCEPTED_BLOCKS` in `tools/e2e.py` names it with a
 reason.
 
-Every pull request runs all of this on Linux and Windows. macOS has its own run every week, because
-GitHub often has no machine for it; `gh workflow run checks.yml --ref BRANCH` starts one by hand.
+Every pull request runs all of this on Linux and Windows. GitHub often has no
+machine for macOS, so it has its own run, up to four times a day and only after a change in `master`;
+`gh workflow run checks.yml --ref BRANCH` starts one by hand.
 
 `--suite measure` measures processor time, memory and a folder with 200 000 files. It has its own
 workflow, because the files take Syncthing a long time; the label `measure` starts it for a pull

@@ -1,14 +1,14 @@
 name: Checks
 run-name: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'Checks on macOS' || '' }}
 
-# GitHub often has no macOS machine for a long time, so macOS has runs of its own, every week and by
-# hand, and no pull request waits for it.
+# GitHub often has no macOS machine for a long time, so macOS has runs of its own and no pull request
+# waits for it: by hand, and four times a day if `master` has a commit without a result on macOS.
 on:
   pull_request:
   push:
     branches: [master]
   schedule:
-    - cron: '17 3 * * 1'
+    - cron: '17 1,7,13,19 * * *'
   workflow_dispatch:
 
 permissions:
@@ -19,7 +19,30 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  untested:
+    name: Is there something new for macOS
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      found: ${{ steps.runs.outputs.found }}
+    steps:
+      # A run that got no machine is cancelled and has no result, so the next one tries again.
+      - id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          results=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")
+                   | select(.conclusion == "success" or .conclusion == "failure")] | length')
+          echo "Results on macOS for $GITHUB_SHA: $results"
+          if [ "$results" = 0 ]; then echo found=true; else echo found=false; fi >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: untested
+    if: ${{ !cancelled() && needs.untested.outputs.found != 'false' }}
     # The rules of the repository require these names, so they do not contain versions.
     name: Checks (${{ matrix.system }})
     strategy:
