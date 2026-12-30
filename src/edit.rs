@@ -1,0 +1,215 @@
+//! The only code that changes Syncthing's configuration.
+//!
+//! A change is a `PATCH` with the changed keys of one folder or device, so everything that this
+//! application does not know stays. Two traps: `POST` with an ID that exists replaces the whole
+//! object, and `PATCH` replaces arrays and mixes incomplete elements with old ones, so an array
+//! has to be sent with every element complete.
+//!
+//! The API has no versions, so a change that somebody else makes in Syncthing within the round trip
+//! of a request from here cannot be ruled out. Nothing is built for that.
+
+use crate::client::{Client, Session};
+use crate::local::Local;
+use crate::problem::{Msg, Problem};
+use crate::state::Shared;
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::path::{Component, Path, PathBuf};
+
+/// Adds a folder that is shared with nobody.
+pub fn add_folder(client: &Client, label: &str, path: &str) -> Result<(), Problem> {
+    let new = real_path(path.into());
+    for folder in client.config()?.folders {
+        let old = real_path(folder_path(client, &folder.path)?);
+        // Two folders would write the same files, and one ignore file.
+        if overlap(&new, &old) {
+            let name = if folder.label.is_empty() { folder.id } else { folder.label };
+            return Err(Problem::new(Msg::PathOverlaps, name));
+        }
+    }
+    let mut id = new_folder_id();
+    while client.folder_exists(&id)? {
+        id = new_folder_id();
+    }
+    // The rest comes from the default folder, which can have devices; Syncthing adds this one.
+    let folder =
+        json!({ "id": id, "label": label, "path": path, "type": "sendreceive", "devices": [] });
+    Ok(client.post_folder(&folder)?)
+}
+
+/// The path of a folder from the configuration, where `~` is the home directory of Syncthing.
+pub fn folder_path(client: &Client, path: &str) -> Result<PathBuf, crate::client::Error> {
+    let separator = std::path::is_separator;
+    match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with(separator) => {
+            let home = client.system_status()?.tilde;
+            Ok(Path::new(&home).join(rest.trim_start_matches(separator)))
+        }
+        _ => Ok(path.into()),
+    }
+}
+
+/// Whether one of the directories is the other or lies in it. A relative path in the configuration is
+/// not recognised: Syncthing does not tell its working directory.
+fn overlap(one: &Path, two: &Path) -> bool {
+    one.starts_with(two) || two.starts_with(one)
+}
+
+/// The directory that Syncthing uses for the path: it removes `..` from the text first and follows
+/// links only then. The part that does not exist keeps its spelling, or loses it where the names
+/// of files usually have none.
+fn real_path(path: PathBuf) -> PathBuf {
+    if !path.is_absolute() {
+        return path;
+    }
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => drop(clean.pop()),
+            part => clean.push(part),
+        }
+    }
+    let mut parts = clean.ancestors().filter_map(|it| Some((it, it.canonicalize().ok()?)));
+    let real: PathBuf = parts.next().map_or(clean.clone(), |(it, real)| {
+        real.components().chain(clean.components().skip(it.components().count())).collect()
+    });
+    let ignores_case = cfg!(any(windows, target_os = "macos"));
+    if ignores_case { real.to_string_lossy().to_lowercase().into() } else { real }
+}
+
+/// Changes the record of the devices that were paused here, then the file.
+fn record(
+    shared: &Shared,
+    local: &mut Local,
+    own_id: &str,
+    change: impl FnOnce(&mut BTreeSet<String>),
+) -> Result<(), Problem> {
+    let mut state = shared.state();
+    change(state.ours(own_id));
+    let all = state.paused_here.clone();
+    drop(state);
+    local.save(all)
+}
+
+/// Pauses the other devices. Each one that is active is written down right before its request, so
+/// that `resume` leaves the ones alone that the user had paused in Syncthing, also when this
+/// application ends in between.
+pub fn pause(shared: &Shared, session: &Session) -> Result<(), Problem> {
+    let mut local = shared.local();
+    let own_id = &session.own_id;
+    let devices = session.config()?.devices.into_iter();
+    for device in devices.filter(|it| !it.paused && it.device_id != *own_id) {
+        let id = device.device_id;
+        let done = record(shared, &mut local, own_id, |ours| ours.extend([id.clone()]))
+            .and_then(|()| set_paused(session, &id, true));
+        if done.is_err() {
+            // It was not paused here. If the file cannot follow, the next load tries it again.
+            let _ = record(shared, &mut local, own_id, |ours| ours.retain(|it| *it != id));
+            return done;
+        }
+    }
+    Ok(())
+}
+
+/// Resumes the devices that `pause` has paused.
+pub fn resume(shared: &Shared, session: &Session) -> Result<(), Problem> {
+    let mut local = shared.local();
+    let devices = session.config()?.devices;
+    let ours = shared.state().ours(&session.own_id).clone();
+    for device in devices.iter().filter(|it| it.paused && ours.contains(&it.device_id)) {
+        set_paused(session, &device.device_id, false)?;
+    }
+    record(shared, &mut local, &session.own_id, BTreeSet::clear)
+}
+
+fn set_paused(client: &Client, device: &str, paused: bool) -> Result<(), Problem> {
+    Ok(client.patch_device(device, &json!({ "paused": paused }))?)
+}
+
+/// Loads the configuration into the state. A device that was paused here and is active now was
+/// resumed by the user in Syncthing: from now on its pause is not ours any more. A resume and a
+/// new pause between two loads leave no trace, so that pause counts as ours.
+///
+/// The record in the state is the one that counts. The returned problem says that the file could
+/// not follow it; the next load tries again.
+///
+/// The lock on the local file is held from the request to the end, so that an older answer never
+/// replaces a newer one, and a pause that is under way is not taken for a resume.
+pub fn load_config(
+    shared: &Shared,
+    session: &Session,
+) -> Result<Option<Problem>, crate::client::Error> {
+    let mut local = shared.local();
+    let config = session.config()?;
+    let is_paused = |id: &String| config.devices.iter().any(|it| it.device_id == *id && it.paused);
+    let saved = record(shared, &mut local, &session.own_id, |ours| ours.retain(is_paused));
+    let mut state = shared.state();
+    // Else there is a new connection to another Syncthing by now.
+    if state.my_id == session.own_id {
+        state.set_config(config);
+    }
+    Ok(saved.err())
+}
+
+fn new_folder_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut random = std::hash::RandomState::new().build_hasher().finish();
+    let mut id = String::new();
+    for at in 0..10 {
+        if at == 5 {
+            id.push('-');
+        }
+        id.push(char::from(b"abcdefghijkmnopqrstuvwxyz2345679"[(random % 32) as usize]));
+        random /= 32;
+    }
+    id
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{overlap, real_path};
+    use std::path::{MAIN_SEPARATOR_STR, Path};
+
+    #[test]
+    fn paths_that_stand_for_overlapping_directories_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("sync/photos")).unwrap();
+        std::fs::create_dir_all(dir.path().join("far/away")).unwrap();
+        let overlaps = |one: &str, two: &str| {
+            // The separators of the system, because Windows takes a path with `/` for other text.
+            let real = |it: &str| real_path(dir.path().join(it.replace('/', MAIN_SEPARATOR_STR)));
+            overlap(&real(one), &real(two))
+        };
+        for (path, expected) in [
+            ("sync", true),
+            ("sync/", true),
+            ("sync/photos", true),
+            ("sync/new/deep", true),
+            ("", true),
+            ("missing/../sync", true),
+            ("sync/../far", false),
+            ("sync 2", false),
+        ] {
+            assert_eq!(overlaps("sync", path), expected, "{path}");
+        }
+        let ignores_case = cfg!(any(windows, target_os = "macos"));
+        assert_eq!(overlaps("New", "new/2026"), ignores_case);
+        assert_eq!(real_path("relative".into()), Path::new("relative"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path().join("far/away"), dir.path().join("link"))
+                .unwrap();
+            assert!(overlaps("link/new", "far/away"));
+            // The link counts as a name here: this is `sync` and not `far/sync`.
+            assert!(overlaps("link/../sync", "sync"));
+            assert!(!overlaps("link/../sync", "far"));
+        }
+    }
+
+    #[test]
+    fn folder_ids_look_like_those_of_syncthing_and_differ() {
+        let (one, two) = (super::new_folder_id(), super::new_folder_id());
+        assert_eq!((one.len(), one.find('-')), (11, Some(5)));
+        assert_ne!(one, two);
+    }
+}

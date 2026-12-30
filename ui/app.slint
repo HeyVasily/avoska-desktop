@@ -1,433 +1,553 @@
-import { AboutSlint, Button, CheckBox, LineEdit, ListView, Palette, ProgressIndicator } from "std-widgets.slint";
-import { ConnState, DeviceRow, FolderRow, SyncState, TreeRow } from "types.slint";
-import { FocusFrame, TreeView } from "tree.slint";
+import { Palette } from "std-widgets.slint";
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
+import { Data } from "data.slint";
+import { Icons, Input, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { Btn, Icon, IconBtn, Label, Line, Link, Meter, Paragraph, Pressable, TabBtn } from "controls.slint";
+import { Matrix } from "matrix.slint";
+import { DeviceList } from "lists.slint";
+import { DialogCard, MessageBar } from "dialogs.slint";
 import { Tray } from "tray.slint";
 
-export { ConnState, DeviceRow, FolderRow, SyncState, TreeRow, Tray }
+export { Banner, BannerKind, CellData, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
 
 component Heading inherits Text {
-    color: Palette.foreground;
+    color: Theme.ink;
+    font-size: Theme.compact ? 21px : 23px;
     font-weight: 700;
-    accessible-role: text;
-    accessible-label: self.text;
-}
-
-component Label inherits Text {
-    color: Palette.foreground;
-    overflow: elide;
     vertical-alignment: center;
 }
 
-component Dot inherits Rectangle {
-    width: 10px;
-    height: 10px;
-    border-radius: 5px;
+component Landscape inherits Image {
+    source: Theme.dark ? @image-url("icons/landscape-dark.svg") : @image-url("icons/landscape-light.svg");
+    // The hills begin at the left edge, so nothing may be cut off.
+    image-fit: fill;
+    accessible-role: none;
 }
 
-component FolderItem inherits Rectangle {
-    in property <FolderRow> data;
-    in property <bool> current;
-    in property <int> index;
-    callback chosen();
+component StatusBanner inherits Rectangle {
+    private property <Banner> banner: Data.banner;
+    private property <bool> transfer: root.banner.kind == BannerKind.sending || root.banner.kind == BannerKind.receiving;
+    private property <color> tone: root.banner.kind == BannerKind.error ? Theme.bad
+        : root.banner.kind == BannerKind.behind ? Theme.amber
+        : root.banner.kind == BannerKind.up-to-date ? Theme.green : Theme.blue;
 
-    height: 48px;
-    border-radius: 4px;
-    background: root.current ? Palette.selection-background.with-alpha(25%)
-        : area.has-hover ? Palette.foreground.with-alpha(5%) : transparent;
-    accessible-role: list-item;
-    accessible-label: root.data.label;
-    accessible-description: root.data.detail + (root.data.dirty ? ", selection not applied" : "");
-    accessible-item-index: root.index;
-    accessible-item-selectable: true;
-    accessible-item-selected: root.current;
-    accessible-action-default => { root.chosen(); }
+    height: Theme.compact ? 92px : 122px;
+    border-radius: 12px;
+    background: Theme.sky;
+    clip: true;
+    accessible-role: region;
+    accessible-label: Strings.banner-title(root.banner);
 
-    area := TouchArea {
-        clicked => { root.chosen(); }
+    Landscape {
+        x: parent.width - self.width;
+        width: parent.width * (Theme.narrow ? 38% : 48%);
+        height: parent.height;
     }
+    VerticalLayout {
+        x: 0;
+        width: Theme.narrow ? parent.width * 62% : min(parent.width * 51%, 534px);
+        padding-left: Theme.compact ? 20px : 24px;
+        alignment: center;
+        spacing: Theme.compact ? 3px : 7px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: 10px;
+            alignment: start;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: 24px;
+                    colorize: root.tone;
+                    source: root.banner.kind == BannerKind.up-to-date ? Icons.ok
+                        : root.transfer || root.banner.kind == BannerKind.checking ? Icons.sync
+                        : root.banner.kind == BannerKind.paused || root.banner.kind == BannerKind.folders-paused ? Icons.pause
+                        : root.banner.kind == BannerKind.error || root.banner.kind == BannerKind.behind ? Icons.alert
+                        : root.banner.kind == BannerKind.offline || root.banner.kind == BannerKind.waiting-answer ? Icons.clock
+                        : root.banner.kind == BannerKind.no-devices ? Icons.pc : Icons.laptop;
+                }
+            }
+            title := Text {
+                text: Strings.banner-title(root.banner);
+                color: Theme.ink;
+                font-size: Theme.compact ? 18px : 20px;
+                font-weight: 700;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if Data.pause-action != PauseAction.none: IconBtn {
+                width: 29px;
+                height: 29px;
+                border-radius: 14.5px;
+                background: self.has-hover ? Theme.hover : Theme.base;
+                icon-color: Theme.blue;
+                icon-size: 16px;
+                icon: Data.pause-action == PauseAction.resume ? Icons.play : Icons.pause;
+                label: Data.pause-action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
+                clicked => { Data.pause(Data.pause-action); }
+            }
+        }
+        if root.transfer: HorizontalLayout {
+            height: 20px;
+            spacing: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Meter { percent: root.banner.percent; }
+            }
+            Text {
+                text: Strings.percent(root.banner.percent);
+                color: Theme.blue;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+        if root.transfer: HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            accessible-role: text;
+            accessible-label: root.banner.kind == BannerKind.sending
+                ? @tr("{0} to {1}, {2} left", root.banner.folder, root.banner.device, Strings.left(root.banner.left))
+                : @tr("Receiving {0}, {1} left", root.banner.folder, Strings.left(root.banner.left));
+            Label {
+                text: root.banner.kind == BannerKind.sending ? root.banner.folder : @tr("Receiving {}", root.banner.folder);
+                font-size: 13px;
+                color: Theme.sub;
+            }
+            if root.banner.kind == BannerKind.sending: VerticalLayout {
+                alignment: center;
+                Icon {
+                    size: 15px;
+                    source: Icons.arrow;
+                    colorize: Theme.sub;
+                }
+            }
+            if root.banner.kind == BannerKind.sending: Label {
+                text: root.banner.device;
+                font-size: 13px;
+                color: Theme.sub;
+            }
+            if root.banner.percent < 100: Label {
+                text: @tr("· {} left", Strings.left(root.banner.left));
+                font-size: 13px;
+                color: Theme.sub;
+                overflow: clip;
+            }
+        }
+        if !root.transfer: HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: Strings.banner-text(root.banner, Data.pause-action);
+                font-size: 13px;
+                color: Theme.sub;
+                wrap: Theme.compact ? no-wrap : word-wrap;
+                overflow: elide;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+            }
+        }
+        if root.banner.kind == BannerKind.error: HorizontalLayout {
+            alignment: start;
+            Link {
+                height: 22px;
+                text: @tr("Details");
+                clicked => { Data.open-dialog(DialogKind.folder, root.banner.row); }
+            }
+        }
+    }
+}
+
+component Counter inherits Rectangle {
+    in property <int> value;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 8px;
+    background: Theme.soft;
     HorizontalLayout {
-        padding: 8px;
-        spacing: 8px;
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        Label {
+            text: root.value;
+            font-weight: 600;
+            color: Theme.sub;
+            overflow: clip;
+        }
+    }
+}
+
+component FolderPage inherits VerticalLayout {
+    in property <bool> takes-focus;
+    spacing: Theme.compact ? 10px : 14px;
+    HorizontalLayout {
+        height: 37px;
+        spacing: 10px;
+        Heading { text: @tr("Folders"); }
         VerticalLayout {
             alignment: center;
-            Dot {
-                background: root.data.state == SyncState.idle ? #2e9e5b
-                    : root.data.state == SyncState.error ? #d13438
-                    : root.data.state == SyncState.syncing || root.data.state == SyncState.scanning ? #2b7de9
-                    : #8a8a8a;
-            }
+            Counter { value: Data.folders.length; }
         }
+        Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
-            horizontal-stretch: 1;
-            spacing: 2px;
-            Label {
-                text: root.data.label + (root.data.dirty ? " *" : "");
-                font-weight: 600;
-                accessible-role: none;
-            }
-            Label {
-                text: root.data.detail;
-                font-size: 12px;
-                opacity: 75%;
-                accessible-role: none;
+            alignment: center;
+            Btn {
+                text: @tr("Add folder");
+                icon: Icons.plus;
+                has-icon: true;
+                primary: true;
+                clicked => { Data.open-dialog(DialogKind.add-folder, -1); }
             }
         }
     }
-    if root.data.state == SyncState.syncing: ProgressIndicator {
-        x: 8px;
-        y: parent.height - 4px;
-        width: parent.width - 16px;
-        height: 3px;
-        progress: root.data.percent / 100;
+    Matrix {
+        vertical-stretch: 1;
+        folders: Data.folders;
+        devices: Data.devices;
+        open-folder(row) => { Data.open-dialog(DialogKind.folder, row); }
+        open-device(row) => { Data.open-dialog(DialogKind.device, row); }
+        moved(row, column) => { Data.cursor-moved(row, column); }
+        init => {
+            if root.takes-focus {
+                self.focus-table();
+            }
+        }
     }
 }
 
-component DeviceItem inherits HorizontalLayout {
-    in property <DeviceRow> data;
-    private property <string> status: root.data.paused ? "paused"
-        : !root.data.connected ? "offline"
-        : root.data.percent < 100 ? "syncing " + root.data.percent + "%" : "up to date";
-    height: 28px;
-    padding-left: 8px;
-    padding-right: 8px;
-    spacing: 8px;
-    accessible-role: list-item;
-    accessible-label: root.data.name;
-    accessible-description: root.status;
-    VerticalLayout {
+component NoFolders inherits VerticalLayout {
+    in property <bool> takes-focus;
+    alignment: center;
+    spacing: 16px;
+    HorizontalLayout {
         alignment: center;
-        Dot {
-            background: root.data.connected && !root.data.paused ? #2e9e5b : #8a8a8a;
+        Rectangle {
+            width: 460px;
+            height: 117px;
+            border-radius: 14px;
+            background: Theme.sky;
+            clip: true;
+            Landscape {
+                width: 100%;
+                height: 100%;
+            }
         }
     }
-    Label {
-        text: root.data.name;
-        horizontal-stretch: 1;
-        accessible-role: none;
+    Heading {
+        text: @tr("Files between your devices");
+        horizontal-alignment: center;
     }
-    Label {
-        text: root.status;
-        opacity: 75%;
-        accessible-role: none;
+    HorizontalLayout {
+        alignment: center;
+        Text {
+            width: 430px;
+            text: @tr("No account and no cloud. The files are only on your devices. To sync, both devices have to be online at the same time.");
+            color: Theme.sub;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: 9px;
+        Btn {
+            text: @tr("Add folder");
+            icon: Icons.plus;
+            has-icon: true;
+            primary: true;
+            clicked => { Data.open-dialog(DialogKind.add-folder, -1); }
+            init => {
+                if root.takes-focus {
+                    self.take-focus();
+                }
+            }
+        }
+        // It is in the banner when there are folders.
+        if Data.pause-action != PauseAction.none: Btn {
+            text: Data.pause-action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
+            icon: Data.pause-action == PauseAction.resume ? Icons.play : Icons.pause;
+            has-icon: true;
+            clicked => { Data.pause(Data.pause-action); }
+        }
+    }
+}
+
+component DevicePage inherits VerticalLayout {
+    spacing: Theme.compact ? 10px : 14px;
+    HorizontalLayout {
+        height: 37px;
+        Heading { text: @tr("Devices"); }
+    }
+    DeviceList {
+        vertical-stretch: 1;
+        devices: Data.devices;
+        own-name: Data.own-name;
+        open-device(row) => { Data.open-dialog(DialogKind.device, row); }
+        open-own => { Data.open-dialog(DialogKind.own-device, -1); }
+    }
+}
+
+component ConnectionPage inherits VerticalLayout {
+    alignment: center;
+    spacing: 14px;
+    padding: 30px;
+    HorizontalLayout {
+        alignment: center;
+        Icon {
+            size: 40px;
+            source: Data.connection == ConnState.connecting ? Icons.sync : Icons.alert;
+            colorize: Data.connection == ConnState.connecting ? Theme.blue : Theme.amber;
+        }
+    }
+    Heading {
+        text: Strings.connection(Data.connection);
+        horizontal-alignment: center;
+    }
+    Text {
+        text: Data.connection-text;
+        color: Theme.sub;
+        wrap: word-wrap;
+        horizontal-alignment: center;
+    }
+    if Data.connection != ConnState.connecting: HorizontalLayout {
+        alignment: center;
+        Btn {
+            text: @tr("Retry");
+            primary: true;
+            clicked => { Data.retry(); }
+        }
+    }
+}
+
+component FooterItem inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> text;
+    spacing: 5px;
+    VerticalLayout {
+        alignment: center;
+        Icon {
+            size: 16px;
+            source: root.icon;
+            colorize: Theme.sub;
+        }
+    }
+    Text {
+        text: root.text;
+        color: Theme.sub;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+}
+
+component Footer inherits Rectangle {
+    height: Theme.compact ? 39px : 47px;
+    background: Theme.soft;
+    Line {
+        y: 0;
+        width: 100%;
+    }
+    HorizontalLayout {
+        padding-left: Theme.pad - 4px;
+        padding-right: Theme.pad;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            own := Pressable {
+                height: 28px;
+                border-radius: 6px;
+                background: self.has-hover ? Theme.hover : transparent;
+                label: @tr("This computer: {}", Data.own-name);
+                clicked => { Data.open-dialog(DialogKind.own-device, -1); }
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 4px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            size: 17px;
+                            source: Icons.laptop;
+                            colorize: Theme.sub;
+                        }
+                    }
+                    Label {
+                        text: Data.own-name;
+                        font-size: 13px;
+                        color: Theme.sub;
+                        max-width: 280px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            size: 14px;
+                            source: Icons.right;
+                            colorize: Theme.sub;
+                        }
+                    }
+                }
+                Rectangle {
+                    border-width: 2px;
+                    border-radius: 6px;
+                    border-color: own.has-focus && Input.keyboard ? Theme.blue : transparent;
+                }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if Data.has-rates: FooterItem {
+            icon: Icons.download;
+            text: @tr("{}/s", Strings.size(Data.rate-in));
+        }
+        if Data.has-rates: FooterItem {
+            icon: Icons.up;
+            text: @tr("{}/s", Strings.size(Data.rate-out));
+        }
+        if Data.devices.length > 0: FooterItem {
+            icon: Icons.wifi;
+            text: @tr("{0} of {1} online", Data.banner.online, Data.devices.length);
+        }
     }
 }
 
 export component AppWindow inherits Window {
     title: "Avoska";
     icon: @image-url("icons/app.png");
-    preferred-width: 1000px;
-    preferred-height: 680px;
-    min-width: 720px;
-    min-height: 480px;
-    background: Palette.background;
+    preferred-width: 1120px;
+    preferred-height: 720px;
+    min-width: root.smallest-width;
+    min-height: root.smallest-height;
+    out property <length> smallest-width: 800px;
+    out property <length> smallest-height: 560px;
+    default-font-size: 14px;
+    background: Theme.base;
 
-    in property <ConnState> connection;
-    in property <string> connection-title;
-    in property <string> connection-text;
-    in property <string> status;
-    in property <bool> paused;
-    in property <[FolderRow]> folders;
-    in property <[DeviceRow]> devices;
-    in property <[TreeRow]> tree;
-    in property <string> own-id;
-    in property <string> app-version;
-    in property <string> syncthing-version;
-    // Shown instead of the tree, for example while the top level is loaded.
-    in property <string> tree-placeholder;
-    in property <string> tree-notice;
-    in property <bool> selection-dirty;
-    // Apply is useful without a change: it moves the block behind the patterns of the user.
-    in property <bool> block-wins;
-    in property <bool> applying;
-    in property <bool> autostart;
-    in property <bool> autostart-known;
-    in-out property <string> message;
-    in-out property <int> current-folder: -1;
-    in-out property <int> current-row;
-    in-out property <string> new-folder-name;
-    in-out property <bool> about-open;
+    // Only for tests: the colours that the system would ask for.
+    in-out property <ColorScheme> color-scheme <=> Palette.color-scheme;
+    in-out property <bool> devices-tab;
+    // Then the focus stays where the user has put it.
+    private property <bool> tab-chosen;
 
-    callback select-folder(int);
-    callback tree-toggle-expand(int);
-    callback tree-toggle-check(int);
-    pure callback tree-parent-row(int) -> int;
-    // Where the keyboard is; only the state log uses these.
-    callback tree-moved(int);
-    callback tree-focused(bool);
-    callback apply-selection();
-    callback discard-selection();
-    callback refresh-tree();
-    callback add-folder();
-    callback pause(bool);
-    callback autostart-toggled(bool);
-    callback retry();
+    public function show-dialog() {
+        dialog.show();
+    }
+
+    public function hide-dialog() {
+        dialog.close();
+    }
+
+    function choose-tab(devices: bool) {
+        root.tab-chosen = true;
+        root.devices-tab = devices;
+    }
+
+    function resized() {
+        Theme.narrow = self.width < 940px;
+        Theme.compact = self.width < 940px || self.height < 780px;
+    }
+
+    init => { self.resized(); }
+    changed width => { self.resized(); }
+    changed height => { self.resized(); }
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
-
+        // The bar
         HorizontalLayout {
-            spacing: 8px;
-            height: 32px;
-            Heading {
-                text: "Avoska";
-                font-size: 18px;
-                vertical-alignment: center;
-            }
-            status-text := Label {
-                text: root.status;
-                horizontal-stretch: 1;
-                opacity: 80%;
-            }
-            if !root.about-open && root.connection == ConnState.connected && root.devices.length > 0: Button {
-                text: root.paused ? "Resume syncing" : "Pause syncing";
-                clicked => { root.pause(!root.paused); }
-            }
-            about-button := Button {
-                text: root.about-open ? "Back" : "About";
-                clicked => { root.about-open = !root.about-open; }
-            }
-        }
-
-        if root.message != "": Rectangle {
-            background: #d13438.with-alpha(18%);
-            border-radius: 4px;
-            HorizontalLayout {
-                padding: 8px;
-                spacing: 8px;
-                message-text := Text {
-                    text: root.message;
-                    color: Palette.foreground;
-                    wrap: word-wrap;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    accessible-live-region: assertive;
+            height: Theme.compact ? 54px : 64px;
+            padding-left: Theme.pad;
+            padding-right: Theme.narrow ? 10px : 17px;
+            spacing: 9px;
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    width: 33px;
+                    height: 34px;
+                    source: Theme.dark ? @image-url("icons/logo-dark.svg") : @image-url("icons/logo-light.svg");
+                    accessible-role: none;
                 }
-                Button {
-                    text: "Dismiss";
-                    clicked => { root.message = ""; }
-                }
-            }
-        }
-
-        if root.about-open: VerticalLayout {
-            spacing: 12px;
-            alignment: start;
-            Heading {
-                text: "Avoska Desktop " + root.app-version;
-                font-size: 16px;
-            }
-            Label { text: "Desktop client for Syncthing, licensed under MPL-2.0."; }
-            Label {
-                text: root.syncthing-version == "" ? "Syncthing: not connected" : "Syncthing " + root.syncthing-version;
-            }
-            autostart-box := CheckBox {
-                text: "Start in the tray when I log in";
-                enabled: root.autostart-known;
-                checked: root.autostart;
-                toggled => { root.autostart-toggled(self.checked); }
-            }
-            HorizontalLayout {
-                alignment: start;
-                AboutSlint {
-                    width: 280px;
-                    height: 130px;
-                }
-            }
-        }
-
-        if !root.about-open && root.connection != ConnState.connected: VerticalLayout {
-            alignment: center;
-            spacing: 12px;
-            Heading {
-                text: root.connection-title;
-                font-size: 18px;
-                horizontal-alignment: center;
             }
             Text {
-                text: root.connection-text;
-                color: Palette.foreground;
-                wrap: word-wrap;
-                horizontal-alignment: center;
+                text: @tr("Avoska");
+                color: Theme.ink;
+                font-size: 21px;
+                font-weight: 700;
+                vertical-alignment: center;
             }
             HorizontalLayout {
+                padding-left: Theme.narrow ? 8px : 28px;
+                spacing: Theme.narrow ? 5px : 20px;
+                accessible-role: tab-list;
+                if Data.connection == ConnState.connected: TabBtn {
+                    text: @tr("Folders");
+                    current: !root.devices-tab;
+                    clicked => { root.choose-tab(false); }
+                }
+                if Data.connection == ConnState.connected: TabBtn {
+                    text: @tr("Devices");
+                    current: root.devices-tab;
+                    clicked => { root.choose-tab(true); }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
                 alignment: center;
-                Button {
-                    text: "Retry";
-                    clicked => { root.retry(); }
+                IconBtn {
+                    icon: Icons.settings;
+                    label: @tr("Settings");
+                    clicked => { Data.open-dialog(DialogKind.settings, -1); }
                 }
             }
         }
+        Line { }
 
-        if !root.about-open && root.connection == ConnState.connected: HorizontalLayout {
-            spacing: 12px;
-
-            VerticalLayout {
-                width: 300px;
-                spacing: 6px;
-                Heading { text: "Folders"; }
-                folder-scope := FocusScope {
-                    vertical-stretch: 2;
-                    accessible-role: list;
-                    accessible-label: "Folders";
-                    accessible-item-count: root.folders.length;
-                    accessible-delegate-focus: root.current-folder;
-                    key-pressed(event) => {
-                        if event.text == Key.UpArrow && root.current-folder > 0 {
-                            root.select-folder(root.current-folder - 1);
-                            folder-list.ensure-row-visible(root.current-folder, ScrollBehavior.instant);
-                            return accept;
-                        }
-                        if event.text == Key.DownArrow && root.current-folder < root.folders.length - 1 {
-                            root.select-folder(root.current-folder + 1);
-                            folder-list.ensure-row-visible(root.current-folder, ScrollBehavior.instant);
-                            return accept;
-                        }
-                        return reject;
-                    }
-                    folder-list := ListView {
-                        accessible-role: none;
-                        for row[index] in root.folders: FolderItem {
-                            width: folder-list.visible-width;
-                            data: row;
-                            index: index;
-                            current: index == root.current-folder;
-                            chosen => {
-                                root.select-folder(index);
-                                folder-scope.focus();
-                            }
-                        }
-                    }
-                    FocusFrame { active: folder-scope.has-focus; }
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    new-folder := LineEdit {
-                        horizontal-stretch: 1;
-                        placeholder-text: "Name of a new folder";
-                        accessible-label: "Name of a new folder";
-                        text <=> root.new-folder-name;
-                    }
-                    Button {
-                        text: "Add folder...";
-                        clicked => { root.add-folder(); }
-                    }
-                }
-                Heading { text: "Devices"; }
-                device-list := ListView {
-                    vertical-stretch: 1;
-                    accessible-label: "Devices";
-                    for row in root.devices: DeviceItem {
-                        width: device-list.visible-width;
-                        data: row;
-                    }
-                }
-                Heading { text: "This device"; }
-                HorizontalLayout {
-                    spacing: 6px;
-                    own-id-field := LineEdit {
-                        horizontal-stretch: 1;
-                        read-only: true;
-                        text: root.own-id;
-                        accessible-label: "Device ID";
-                    }
-                    Button {
-                        text: "Copy";
-                        accessible-label: "Copy device ID";
-                        clicked => {
-                            own-id-field.select-all();
-                            own-id-field.copy();
-                        }
-                    }
-                }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: Theme.pad;
+            padding-right: Theme.pad;
+            padding-top: Theme.compact ? 12px : 22px;
+            padding-bottom: Theme.compact ? 4px : 14px;
+            spacing: Theme.compact ? 12px : 19px;
+            if Data.message != "" && Data.dialog == DialogKind.none: MessageBar { }
+            if Data.connection == ConnState.connected && Data.folders.length > 0: StatusBanner { }
+            if Data.connection == ConnState.connected && !root.devices-tab && Data.folders.length > 0: FolderPage {
+                takes-focus: !root.tab-chosen && Data.dialog == DialogKind.none;
+                vertical-stretch: 1;
             }
-
-            Rectangle {
-                width: 1px;
-                background: Palette.border;
+            if Data.connection == ConnState.connected && !root.devices-tab && Data.folders.length == 0: NoFolders {
+                takes-focus: !root.tab-chosen && Data.dialog == DialogKind.none;
+                vertical-stretch: 1;
             }
-
-            if root.current-folder < 0: Label {
-                text: root.folders.length == 0 ? "No folders yet." : "Choose a folder.";
-                horizontal-alignment: center;
-                opacity: 75%;
+            if Data.connection == ConnState.connected && root.devices-tab: DevicePage {
+                vertical-stretch: 1;
             }
-            if root.current-folder >= 0: VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 6px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    height: 32px;
-                    Heading {
-                        text: root.folders[root.current-folder].label;
-                        font-size: 16px;
-                        overflow: elide;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    Button {
-                        text: "Refresh";
-                        accessible-label: "Refresh the files";
-                        enabled: root.folders[root.current-folder].state != SyncState.paused;
-                        clicked => { root.refresh-tree(); }
-                    }
+            if Data.connection != ConnState.connected: ConnectionPage {
+                vertical-stretch: 1;
+            }
+        }
+        if Data.connection == ConnState.connected: Footer { }
+    }
+
+    dialog := PopupWindow {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        close-policy: PopupClosePolicy.no-auto-close;
+        FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(event) => {
+                if event.text == Key.Escape {
+                    Data.close-dialog();
+                    return accept;
                 }
-                Label {
-                    text: root.folders[root.current-folder].path;
-                    opacity: 75%;
-                }
-                if root.tree-notice != "": Text {
-                    text: root.tree-notice;
-                    color: Palette.foreground;
-                    wrap: word-wrap;
-                    font-size: 12px;
-                }
-                Rectangle {
-                    vertical-stretch: 1;
-                    if root.tree-placeholder != "": Label {
-                        text: root.tree-placeholder;
-                        horizontal-alignment: center;
-                        opacity: 75%;
-                    }
-                    if root.tree-placeholder == "": TreeView {
-                        rows: root.tree;
-                        current-row <=> root.current-row;
-                        toggle-expand(row) => { root.tree-toggle-expand(row); }
-                        toggle-check(row) => { root.tree-toggle-check(row); }
-                        parent-row(row) => { root.tree-parent-row(row) }
-                        moved(row) => { root.tree-moved(row); }
-                        focused(focus) => { root.tree-focused(focus); }
-                    }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Text {
-                        text: "Unchecked items stay on this computer and stop syncing. Nothing is removed from other devices. If a file was deleted elsewhere meanwhile, checking it again brings it back as a conflict copy.";
-                        color: Palette.foreground;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                        opacity: 80%;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Button {
-                            text: "Discard";
-                            enabled: root.selection-dirty && !root.applying;
-                            clicked => { root.discard-selection(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Button {
-                            text: "Apply";
-                            primary: true;
-                            enabled: (root.selection-dirty || root.block-wins) && !root.applying;
-                            clicked => { root.apply-selection(); }
-                        }
-                    }
-                }
+                return reject;
+            }
+            Rectangle { background: Theme.dark ? #0009 : #0d1d3966; }
+            TouchArea {
+                clicked => { Data.close-dialog(); }
+            }
+            DialogCard {
+                space-x: parent.width - 24px;
+                space-y: parent.height - 36px;
             }
         }
     }

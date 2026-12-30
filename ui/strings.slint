@@ -1,0 +1,225 @@
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
+
+// Texts that depend on a state, also for notifications, which Rust sends.
+export global Strings {
+    pure public function size(size: Size) -> string {
+        size.unit == 0 ? @tr("{} B", size.value)
+            : size.unit == 1 ? @tr("{} KB", size.value)
+            : size.unit == 2 ? @tr("{} MB", size.value)
+            : size.unit == 3 ? @tr("{} GB", size.value)
+            : @tr("{} TB", size.value)
+    }
+
+    pure public function percent(value: int) -> string {
+        @tr("{}%", value)
+    }
+
+    pure public function left(left: Left) -> string {
+        left.size.value > 0 ? root.size(left.size) : @tr("{n} item" | "{n} items" % left.items)
+    }
+
+    pure public function when(when: When) -> string {
+        @tr("{0}-{1}-{2}, {3}", when.year, when.month, when.day, when.time)
+    }
+
+    pure public function mode(mode: FolderMode) -> string {
+        mode == FolderMode.send-receive ? @tr("Send and receive")
+            : mode == FolderMode.send-only ? @tr("Send only")
+            : mode == FolderMode.receive-only ? @tr("Receive only")
+            : @tr("Encrypted data")
+    }
+
+    pure public function folder-error(text: string, failed-items: int) -> string {
+        text != "" ? text : @tr("{n} item could not be synced" | "{n} items could not be synced" % failed-items)
+    }
+
+    // Folders
+
+    pure public function row(row: FolderRow) -> string {
+        row.state == RowState.starting ? @tr("Starting")
+            : row.state == RowState.error ? @tr("Problem")
+            : row.state == RowState.paused ? @tr("Paused")
+            : row.state == RowState.syncing ? @tr("Syncing {}", root.percent(row.percent))
+            : row.state == RowState.scanning ? @tr("Scanning")
+            : row.state == RowState.waiting-device ? @tr("Waiting for {}", row.device)
+            : row.state == RowState.behind ? @tr("Out of date")
+            : row.state == RowState.differs ? @tr("Differs from others")
+            : row.state == RowState.waiting-answer ? @tr("Waiting for an answer")
+            : row.state == RowState.only-here ? @tr("Only here")
+            : @tr("Up to date")
+    }
+
+    pure public function size-and-files(row: FolderRow, short: bool) -> string {
+        row.size.unit < 0 ? "—"
+            : short ? root.size(row.size)
+            : root.size(row.size) + " · " + @tr("{n} file" | "{n} files" % row.files)
+    }
+
+    // The whole row in one sentence for a screen reader.
+    pure public function row-description(row: FolderRow) -> string {
+        root.row(row)
+            + (row.state == RowState.error ? ": " + root.folder-error(row.error, row.failed-items) : "")
+            + (row.size.unit < 0 ? "" : ", " + root.size-and-files(row, false))
+            + (row.mode == FolderMode.encrypted ? ", " + @tr("encrypted data") : "")
+            + (row.dirty ? ", " + @tr("selection not applied") : "")
+    }
+
+    pure public function cell(cell: CellData, device: DeviceRow) -> string {
+        (cell.state == CellState.off ? @tr("Not shared")
+            : cell.state == CellState.offered ? @tr("Offered by this device")
+            : cell.state == CellState.paused-there ? @tr("Paused on that device")
+            : cell.state == CellState.waiting ? @tr("Waiting for an answer")
+            : cell.state == CellState.waiting-offline ? @tr("Will be offered when both are online")
+            : cell.dim ? @tr("Shared")
+            : cell.percent < 100 ? @tr("{0}, {1} left", root.percent(cell.percent), root.left(cell.left))
+            : @tr("Up to date"))
+            + (cell.state == CellState.off || cell.state == CellState.offered ? ""
+                : (device.paused ? ", " + @tr("device paused") : !device.connected ? ", " + @tr("offline") : "")
+                + (cell.encrypted ? ", " + @tr("encrypted there") : "")
+                + (cell.introduced-by != "" ? ", " + @tr("added by {}", cell.introduced-by) : ""))
+    }
+
+    // Devices
+
+    pure public function device-state(device: DeviceRow) -> string {
+        device.paused ? @tr("Paused")
+            : !device.connected ? @tr("Offline")
+            : device.percent < 100 ? @tr("{0}, {1} left", root.percent(device.percent), root.left(device.left))
+            : @tr("Online")
+    }
+
+    pure public function device-detail(device: DeviceRow) -> string {
+        !device.connected && !device.seen ? @tr("Not connected yet")
+            : !device.connected ? @tr("Last seen {}", root.when(device.last-seen))
+            : device.waiting ? @tr("Waiting for an answer")
+            : device.folders == 0 ? @tr("No shared folders")
+            : ""
+    }
+
+    pure public function folder-count(count: int) -> string {
+        @tr("{n} folder" | "{n} folders" % count)
+    }
+
+    // The banner
+
+    pure public function banner-title(banner: Banner) -> string {
+        banner.kind == BannerKind.up-to-date ? @tr("Everything is up to date")
+            : banner.kind == BannerKind.sending || banner.kind == BannerKind.receiving ? @tr("Syncing")
+            : banner.kind == BannerKind.checking ? @tr("Checking the folders")
+            : banner.kind == BannerKind.offline ? @tr("{} is offline", banner.device)
+            : banner.kind == BannerKind.behind ? @tr("Not everything is up to date")
+            : banner.kind == BannerKind.paused ? @tr("Syncing is paused")
+            : banner.kind == BannerKind.error ? @tr("Problem with {}", banner.folder)
+            : banner.kind == BannerKind.waiting-answer ? @tr("Waiting for an answer")
+            : banner.kind == BannerKind.not-shared ? @tr("Nothing is shared yet")
+            : banner.kind == BannerKind.no-devices ? @tr("No other devices")
+            : @tr("All folders are paused")
+    }
+
+    pure public function banner-text(banner: Banner, action: PauseAction) -> string {
+        banner.kind == BannerKind.up-to-date && banner.online == 0 ? @tr("No other device is online now.")
+            : banner.kind == BannerKind.up-to-date ? @tr("The connected devices have the latest files.")
+            : banner.kind == BannerKind.checking ? @tr("Syncthing is looking for changes.")
+            : banner.kind == BannerKind.offline ? @tr("Both devices have to be online to sync {}.", banner.folder)
+            : banner.kind == BannerKind.behind ? @tr("The other devices have changes that are not in {}.", banner.folder)
+            : banner.kind == BannerKind.paused && action == PauseAction.resume ? @tr("New changes are not transferred.")
+            : banner.kind == BannerKind.paused ? @tr("It was paused in Syncthing. Resume it there.")
+            : banner.kind == BannerKind.error ? root.folder-error(banner.error, banner.failed-items)
+            : banner.kind == BannerKind.waiting-answer ? @tr("The other devices have not accepted the folders yet.")
+            : banner.kind == BannerKind.not-shared ? @tr("The folders are only on this computer.")
+            : banner.kind == BannerKind.folders-paused ? @tr("They were paused in Syncthing. Resume them there.")
+            : banner.kind == BannerKind.no-devices ? @tr("Add a device in Syncthing to sync with it.")
+            : ""
+    }
+
+    // The connection and the tray
+
+    pure public function connection(state: ConnState) -> string {
+        state == ConnState.connecting ? @tr("Connecting to Syncthing")
+            : state == ConnState.not-found ? @tr("Syncthing was not found")
+            : state == ConnState.not-running ? @tr("Syncthing is not running")
+            : state == ConnState.auth-failed ? @tr("Syncthing refused the API key")
+            : state == ConnState.unsupported ? @tr("This Syncthing cannot be used")
+            : @tr("Connected")
+    }
+
+    pure public function tray(kind: TrayKind, connection: ConnState) -> string {
+        kind == TrayKind.offline ? root.connection(connection)
+            : kind == TrayKind.waiting ? @tr("Waiting for other devices")
+            : kind == TrayKind.syncing ? @tr("Syncing")
+            : kind == TrayKind.paused ? @tr("Paused")
+            : kind == TrayKind.error ? @tr("A folder has a problem")
+            : @tr("Up to date")
+    }
+
+    // Notifications
+
+    pure public function folder-problem(folder: string) -> string {
+        @tr("Problem with {}", folder)
+    }
+
+    pure public function unreachable-title() -> string {
+        @tr("Syncthing is not reachable")
+    }
+
+    // The dialog of the system
+
+    pure public function pick-title() -> string {
+        @tr("Folder to sync")
+    }
+
+    // The file tree
+
+    pure public function tree-note(note: TreeNote) -> string {
+        note == TreeNote.failed ? @tr("could not be loaded, open again to retry")
+            : note == TreeNote.unusable-name ? @tr("this name cannot be used in an ignore rule")
+            : note == TreeNote.not-elsewhere ? @tr("not on other devices")
+            : ""
+    }
+
+    pure public function locked(reason: string) -> string {
+        @tr("The checkboxes cannot be used. {}", reason)
+    }
+
+    // Problems
+
+    pure public function message(what: Msg, detail: string) -> string {
+        what == Msg.none ? ""
+            : what == Msg.not-connected ? @tr("Syncthing is not connected.")
+            : what == Msg.unreachable ? @tr("Syncthing does not answer: {}", detail)
+            : what == Msg.not-syncthing ? @tr("The port is used by another program.")
+            : what == Msg.auth ? @tr("The key in Syncthing's configuration is not the one it uses.")
+            : what == Msg.http ? @tr("Syncthing answered: {}", detail)
+            : what == Msg.decode ? @tr("Unexpected answer from Syncthing: {}", detail)
+            : what == Msg.config-not-found ? @tr("There is no Syncthing configuration in: {}", detail)
+            : what == Msg.config-unreadable ? @tr("Syncthing's configuration cannot be read: {}", detail)
+            : what == Msg.gui-off ? @tr("The web interface of Syncthing is switched off.")
+            : what == Msg.https ? @tr("The web interface of Syncthing uses HTTPS, which is not supported.")
+            : what == Msg.not-local ? @tr("The web interface of Syncthing is not at a port of this computer.")
+            : what == Msg.no-api-key ? @tr("Syncthing's configuration has no API key.")
+            : what == Msg.too-old ? @tr("Syncthing {} is too old. Version 1.20 or newer is needed.", detail)
+            : what == Msg.folder-paused ? @tr("This folder is paused.")
+            : what == Msg.folder-gone ? @tr("Syncthing does not have this folder any more.")
+            : what == Msg.device-gone ? @tr("Syncthing does not have this device any more.")
+            : what == Msg.encrypted-folder ? @tr("This folder holds encrypted data, and Syncthing ignores nothing in it.")
+            : what == Msg.ignore-error ? @tr("The ignore file of this folder has an error: {}", detail)
+            : what == Msg.block-edited ? @tr("The block of this application in the ignore file was edited by hand. Remove the block to use the checkboxes again.")
+            : what == Msg.marker-missing ? @tr("The folder or its marker was not found on this computer, so its ignore file is not known.")
+            : what == Msg.ignore-unreadable ? @tr("The folder has an ignore file that Syncthing cannot read.")
+            : what == Msg.selection-changed ? @tr("The selection was changed somewhere else and has been loaded again.")
+            : what == Msg.not-confirmed ? @tr("Syncthing did not confirm the selection, or the ignore file was changed at the same time. Check the ignore file.")
+            : what == Msg.refused ? @tr("Syncthing did not accept the selection, nothing was changed: {}", detail)
+            : what == Msg.refused-check-file ? @tr("Syncthing did not accept the selection: {}. Check the ignore file.", detail)
+            : what == Msg.path-not-text ? @tr("The path of this folder is not valid Unicode text.")
+            : what == Msg.path-overlaps ? @tr("This folder is the same as {}, inside it or around it. Choose another one.", detail)
+            : what == Msg.folder-replaced ? @tr("The selection for {} was not applied: the folder was removed, moved or belongs to another Syncthing.", detail)
+            : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")
+            : what == Msg.user-patterns ? @tr("This folder has its own ignore patterns; they take precedence over the checkboxes.")
+            : what == Msg.loading ? @tr("Loading…")
+            : what == Msg.load-failed ? @tr("The content could not be loaded.")
+            : what == Msg.folder-empty ? @tr("This folder is empty.")
+            : what == Msg.folder-paused-saved ? @tr("This folder is paused. The selection is saved and is used when the folder is resumed.")
+            : what == Msg.local-file ? @tr("The settings of this application cannot be saved: {}", detail)
+            : detail
+    }
+}

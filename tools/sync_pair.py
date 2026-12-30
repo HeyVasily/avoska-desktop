@@ -265,8 +265,8 @@ class Pair:
     def seed_configuration(self, shared):
         """Gives `one` settings of every kind that the application does not know or show, also in the
         folder `shared`. Returns the whole configuration for `configuration_changes`."""
-        nas, vault, tablet, stranger = (new_device_id(self.test.dir / name)
-                                        for name in ("nas", "vault", "tablet", "stranger"))
+        nas, vault, tablet, phone, stranger = (new_device_id(self.test.dir / name)
+                                               for name in ("nas", "vault", "tablet", "phone", "stranger"))
         config = self.one.get("/rest/config")
         wanted = copy.deepcopy(config)
         wanted["options"] |= {"maxSendKbps": 123456, "keepTemporariesH": 48, "trafficClass": 8, "setLowPriority": False,
@@ -282,7 +282,8 @@ class Pair:
                 (nas, {"name": "Старый NAS", "introducer": True, "compression": "never", "maxRequestKiB": 2048,
                        "allowedNetworks": ["127.0.0.0/8"], "maxSendKbps": 77,
                        "ignoredFolders": [{"id": "refused", "label": "Refused", "time": when}]}),
-                (vault, {"name": "Vault", "untrusted": True}), (tablet, {"name": "Tablet", "introducedBy": nas})):
+                (vault, {"name": "Vault", "untrusted": True}), (tablet, {"name": "Tablet", "introducedBy": nas}),
+                (phone, {"name": "Phone", "paused": True})):
             wanted["devices"].append(copy.deepcopy(config["defaults"]["device"])
                                      | {"deviceID": device, "addresses": ["tcp://127.0.0.1:1"]} | more)
         shares = [{"deviceID": self.ids[0]}, {"deviceID": nas}, {"deviceID": tablet, "introducedBy": nas},
@@ -319,13 +320,11 @@ class Pair:
         return self
 
     def show(self, folder):
-        """Chooses a folder in the window and waits for its files. The window opens with the first one."""
-        self.app.wait("selected")
-        if self.app.events("selected")[-1]["folder"] != folder.id:
-            self.mcp.act(self.one.get(f"/rest/config/folders/{folder.id}")["label"])
-            self.app.wait("selected", folder=folder.id)
-        chosen = max(at for at, event in enumerate(self.app.events()) if event["event"] == "selected")
-        self.app.wait("tree", chosen)
+        """Opens the files of a folder in the window and waits for them."""
+        mark = self.app.mark()
+        self.mcp.open_files(self.app, self.one.get(f"/rest/config/folders/{folder.id}")["label"])
+        self.app.wait("selected", mark, folder=folder.id)
+        self.app.wait("tree", mark)
 
     def row(self, name):
         """The label of a row: Syncthing on macOS gives the names in the other Unicode form."""
@@ -345,10 +344,12 @@ class Pair:
         self.app.wait("applied", mark, ok=True)
 
     def pause(self):
+        self.mcp.close_dialog(self.app)
         self.mcp.click("Pause syncing")
         self.wait_connected(False)
 
     def resume(self):
+        self.mcp.close_dialog(self.app)
         self.mcp.click("Resume syncing")
         self.wait_connected()
 

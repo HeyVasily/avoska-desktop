@@ -57,13 +57,18 @@ class App:
     """The application under test and its state log."""
 
     def __init__(self, binary, home, output, name, env, args=(), more_env=None, instance="e2e"):
+        # Two files: in one, a message can end up in the middle of a line of the state log.
         self.log = Path(output) / f"{name}.log"
-        self.env = {**env, "AVOSKA_STATE_LOG": "1", "RUST_BACKTRACE": "1", **(more_env or {})}
+        self.errors = Path(output) / f"{name}-errors.log"
+        # The labels that the checks look for must not depend on the language of the machine. None
+        # removes a variable.
+        given = {**env, "AVOSKA_STATE_LOG": "1", "RUST_BACKTRACE": "1", "AVOSKA_LANGUAGE": "en", **(more_env or {})}
+        self.env = {name: value for name, value in given.items() if value is not None}
         self.options = ["--syncthing-home", str(home), "--instance", instance]
         self.binary = str(binary)
-        with open(self.log, "wb") as log:
+        with open(self.log, "wb") as log, open(self.errors, "wb") as errors:
             self.process = subprocess.Popen([self.binary, *self.options, *args], env=self.env, stdout=log,
-                                            stderr=subprocess.STDOUT)
+                                            stderr=errors)
 
     def second(self, *args):
         """Runs the application again with the same instance name."""
@@ -71,11 +76,11 @@ class App:
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def output(self):
-        return self.log.read_text(encoding="utf-8", errors="replace")
+        return "".join(path.read_text(encoding="utf-8", errors="replace") for path in (self.errors, self.log))
 
     def events(self, kind=None):
         # The last line can be incomplete.
-        lines = self.output().split("\n")[:-1]
+        lines = self.log.read_text(encoding="utf-8", errors="replace").split("\n")[:-1]
         events = [json.loads(line) for line in lines if line.startswith("{")]
         return [event for event in events if kind in (None, event["event"])]
 
@@ -112,6 +117,10 @@ class Desktop:
             self.env["HOME"] = self.home.name
             # Every real home has it, and the autostart library creates only the directory below.
             (Path(self.home.name) / "Library").mkdir()
+        elif sys.platform == "win32":
+            # Where the application keeps its file.
+            self.env["APPDATA"] = str(Path(self.home.name) / "Roaming")
+            Path(self.env["APPDATA"]).mkdir()
 
     def __enter__(self):
         return self
@@ -222,8 +231,8 @@ class Desktop:
         else:
             import ctypes
             codes = {"ctrl": 0x11, "shift": 0x10, "Tab": 0x09, "Down": 0x28, "Up": 0x26, "Right": 0x27, "Left": 0x25,
-                     "space": 0x20, "Return": 0x0D, "Caps_Lock": 0x14}
-            extended = {"Down", "Up", "Right", "Left"}
+                     "space": 0x20, "Return": 0x0D, "Caps_Lock": 0x14, "Escape": 0x1B, "Home": 0x24, "End": 0x23}
+            extended = {"Down", "Up", "Right", "Left", "Home", "End"}
             keys = [*modifiers, name]
             for up in (0, 2):
                 for key in reversed(keys) if up else keys:
@@ -336,7 +345,7 @@ def macos_key(modifiers, name):
     if not Quartz.CGPreflightPostEventAccess():
         raise Blocked("macOS does not allow this process to send keys")
     codes = {"a": 0, "c": 8, "v": 9, "Tab": 48, "space": 49, "Return": 36, "Left": 123, "Right": 124, "Down": 125,
-             "Up": 126}
+             "Up": 126, "Escape": 53, "Home": 115, "End": 119}
     masks = {"ctrl": (55, Quartz.kCGEventFlagMaskCommand), "shift": (56, Quartz.kCGEventFlagMaskShift)}
 
     def post(code, down, flags, modifier=False):

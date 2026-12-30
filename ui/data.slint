@@ -1,0 +1,59 @@
+import { Banner, ConnState, DeviceRow, DialogKind, FolderRow, Msg, PauseAction, Size, TreeRow } from "types.slint";
+
+// What Rust shows in the window, and what the window asks of Rust.
+export global Data {
+    in property <ConnState> connection;
+    in property <string> connection-text;
+    in property <Banner> banner;
+    in property <PauseAction> pause-action;
+    in property <[FolderRow]> folders;
+    in property <[DeviceRow]> devices;
+    in property <string> own-id;
+    in property <string> own-name;
+    in property <string> app-version;
+    in property <string> syncthing-version;
+    // Only while something is syncing.
+    in property <bool> has-rates;
+    in property <Size> rate-in;
+    in property <Size> rate-out;
+    in property <bool> autostart;
+    in property <bool> autostart-known;
+    in-out property <string> message;
+
+    // The folder or the device that the dialog is about; Rust keeps it when the rows move.
+    in property <DialogKind> dialog;
+    in property <int> subject: -1;
+    in-out property <string> new-folder-name;
+    in property <bool> adding;
+
+    in property <[TreeRow]> tree;
+    // Shown instead of the tree, for example while the top level is loaded.
+    in property <string> tree-placeholder;
+    in property <string> tree-notice;
+    in property <bool> tree-paused;
+    in property <bool> selection-dirty;
+    // Apply is useful without a change: it moves the block behind the patterns of the user.
+    in property <bool> block-wins;
+    in property <bool> applying;
+    in-out property <int> current-row;
+
+    callback open-dialog(DialogKind, int);
+    callback close-dialog();
+    // With the action that was shown.
+    callback pause(PauseAction);
+    callback retry();
+    callback pick-folder();
+    callback autostart-toggled(bool);
+
+    callback tree-toggle-expand(int);
+    callback tree-toggle-check(int);
+    pure callback tree-parent-row(int) -> int;
+    callback apply-selection();
+    callback discard-selection();
+    callback refresh-tree();
+
+    // Where the keyboard is; only the state log uses these.
+    callback cursor-moved(int, int);
+    callback tree-moved(int);
+    callback tree-focused(bool);
+}

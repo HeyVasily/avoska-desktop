@@ -80,8 +80,9 @@ def sync_both_ways(test, version):
     here, there = test.dir / "picked-here", test.dir / "picked-there"
     here.mkdir()
     pair.open_window(AVOSKA_E2E_PICK_FOLDER=str(here))
-    pair.mcp.set_value("Name of a new folder", "Общая folder")
-    pair.mcp.click("Add folder...")
+    pair.mcp.open_dialog(pair.app, "Add folder", "AddFolder")
+    pair.mcp.set_value("Name of the folder", "Общая folder")
+    pair.mcp.click("Choose directory…")
     added = wait_for("the new folder", lambda: next(
         (folder for folder in pair.one.get("/rest/config/folders") if folder["label"] == "Общая folder"), None))
     # The window cannot share a folder yet, so this is done in Syncthing. Without the watcher the
@@ -90,7 +91,8 @@ def sync_both_ways(test, version):
         "devices": [*added["devices"], {"deviceID": pair.ids[1]}], "fsWatcherEnabled": False})
     pair.two.add_folder(added["id"], "The same", there, [pair.ids[0]])
     folder = SharedFolder(pair, added["id"], here, there)
-    pair.app.wait("selected", folder=added["id"])
+    pair.app.wait("dialog", kind="None")
+    pair.show(folder)
 
     change_everything(folder, here)
     change_everything(folder, there)
@@ -256,6 +258,83 @@ def sync_interrupted(test, version):
     pair.resume()
 
 
+def look_at_everything(pair):
+    """Opens every dialog about a folder or a device, and the others."""
+    app, mcp = pair.app, pair.mcp
+    config = pair.one.get("/rest/config")
+    for folder in config["folders"]:
+        mcp.open_files(app, folder["label"])
+        mcp.close_dialog(app)
+    mcp.click("Devices")
+    for device in config["devices"]:
+        own = device["deviceID"] == pair.ids[0]
+        mcp.open_dialog(app, device["name"], "OwnDevice" if own else "Device")
+        mcp.close_dialog(app)
+    mcp.click("Folders")
+    for label, kind in (("Add folder", "AddFolder"), ("Settings", "Settings")):
+        mcp.open_dialog(app, label, kind)
+        mcp.close_dialog(app)
+
+
+@sync_check
+def table_shows_every_state(test, version):
+    """Rows, columns and cells for folders and devices in every state, and what the other device does."""
+    pair = Pair(test, version)
+    shared = pair.folder("shared")
+    write(shared.here / "some.txt", "text")
+    shared.expect_same_as(shared.here)
+    pair.seed_configuration(shared)
+    broken = pair.folder("broken")
+    broken.scan()
+    delete(broken.here / ".stfolder")
+    pair.one.scan("broken", has_error=True)
+    pair.one.add_folder("asked", "Asked", test.dir / "asked-here", [pair.ids[1]])
+    pair.one.add_folder("alone", "Alone", test.dir / "alone")
+    pair.two.add_folder("offered", "Offered", test.dir / "offered-there", [pair.ids[0]])
+    pair.one.add_folder("offered", "Offered", test.dir / "offered-here")
+    pair.open_window()
+    app, mcp = pair.app, pair.mcp
+
+    def row(label, description):
+        mcp.expect(label, description=description)
+
+    def cell(folder, device, description, checked=True):
+        properties = mcp.expect(f"{folder}, {device}", description=description, checked=checked)
+        assert properties["accessibleReadOnly"], properties
+
+    for device, state in (("Laptop", "Online"), ("Старый NAS", "Offline"), ("Vault", "Offline"), ("Phone", "Paused")):
+        row(device, state)
+    row("Folder shared", "Up to date, 4 B · 1 file")
+    cell("Folder shared", "Laptop", "Up to date")
+    cell("Folder shared", "Phone", "Not shared", False)
+    row("Archive", "Paused")
+    cell("Archive", "Старый NAS", "Shared, offline")
+    cell("Archive", "Tablet", "Shared, offline, added by Старый NAS")
+    cell("Archive", "Vault", "Shared, offline, encrypted there")
+    row("Folder broken", "Problem: folder marker missing (this indicates potential data loss, search docs/forum to "
+        "get information about how to proceed), 0 B · 0 files")
+    row("Alone", "Only here, 0 B · 0 files")
+    cell("Alone", "Laptop", "Not shared", False)
+    cell("Offered", "Laptop", "Offered by this device", False)
+    row("Asked", "Waiting for an answer, 0 B · 0 files")
+    cell("Asked", "Laptop", "Waiting for an answer")
+    mcp.find("Problem with Folder broken")
+    mcp.screenshot(test.output / f"{test.name}-states.png")
+
+    # From here on nothing is done in the window.
+    done = app.mark()
+    write(test.dir / "asked-there/theirs.txt", "text")
+    pair.two.add_folder("asked", "Asked", test.dir / "asked-there", [pair.ids[0]])
+    cell("Asked", "Laptop", "Up to date")
+    row("Asked", "Up to date, 4 B · 1 file")
+    pair.two.stop()
+    row("Laptop", "Offline")
+    cell("Asked", "Laptop", "Shared, offline")
+    cell("Folder shared", "Laptop", "Shared, offline")
+    mcp.screenshot(test.output / f"{test.name}-offline.png")
+    assert not {"dialog", "cursor", "selected"} & {event["event"] for event in app.events()[done:]}
+
+
 @sync_check
 def existing_configuration_is_kept(test, version):
     """What was set in Syncthing before is the same after everything that the window can do."""
@@ -275,9 +354,9 @@ def existing_configuration_is_kept(test, version):
     picked = test.dir / "picked"
     picked.mkdir()
     pair.open_window(AVOSKA_E2E_PICK_FOLDER=str(picked))
-    pair.app.wait("selected", folder="archive")  # the first one of the list
+    look_at_everything(pair)
+    unchanged("Looking at everything")
     pair.show(shared)
-    unchanged("Looking at the folders")
     for _ in range(2):  # uncheck, check again
         pair.toggle("some.txt")
         pair.apply()
@@ -285,10 +364,14 @@ def existing_configuration_is_kept(test, version):
         assert lines[:len(patterns)] == patterns, lines
     assert lines == patterns, lines
     unchanged("Applying a selection")
+    # The phone was paused before, and it stays so.
     pair.pause()
+    pair.app.stop()
+    pair.open_window(AVOSKA_E2E_PICK_FOLDER=str(picked))
     pair.resume()
-    unchanged("Pausing and resuming")
-    pair.mcp.click("Add folder...")
+    unchanged("Pausing, starting the application again and resuming")
+    pair.mcp.open_dialog(pair.app, "Add folder", "AddFolder")
+    pair.mcp.click("Choose directory…")
     added = wait_for("the new folder", lambda: [folder for folder in pair.one.get("/rest/config/folders")
                                                 if Path(folder["path"]) == picked])
     unchanged("Adding a folder", [folder["id"] for folder in added])

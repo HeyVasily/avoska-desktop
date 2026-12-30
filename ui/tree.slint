@@ -1,34 +1,23 @@
-import { ListView, Palette, Spinner } from "std-widgets.slint";
-import { TreeRow } from "types.slint";
-
-export component FocusFrame inherits Rectangle {
-    in property <bool> active;
-    border-width: 2px;
-    border-radius: 4px;
-    border-color: root.active ? Palette.accent-background : transparent;
-}
+import { ListView, Spinner } from "std-widgets.slint";
+import { TreeNote, TreeRow } from "types.slint";
+import { Icons, Input, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { FocusFrame, Icon, Label } from "controls.slint";
 
 component CheckMark inherits Rectangle {
     in property <int> check;
     in property <bool> enabled;
-    width: 16px;
-    height: 16px;
-    border-radius: 3px;
-    border-width: root.check == 0 ? 1px : 0px;
-    border-color: Palette.foreground.with-alpha(root.enabled ? 60% : 25%);
-    background: root.check == 0 ? transparent
-        : root.enabled ? Palette.accent-background : Palette.foreground.with-alpha(35%);
-    if root.check == 1: Image {
-        width: 12px;
-        height: 12px;
-        source: @image-url("icons/check.svg");
-        colorize: Palette.accent-foreground;
-        accessible-role: none;
-    }
-    if root.check == 2: Rectangle {
-        width: 8px;
-        height: 2px;
-        background: Palette.accent-foreground;
+    width: 19px;
+    height: 19px;
+    border-radius: 5px;
+    border-width: root.check == 0 ? 1.5px : 0px;
+    border-color: Theme.mark;
+    background: root.check == 0 ? Theme.base : Theme.strong;
+    opacity: root.enabled ? 1 : 0.45;
+    if root.check != 0: Icon {
+        size: 14px;
+        source: root.check == 1 ? Icons.check : Icons.minus;
+        colorize: white;
     }
 }
 
@@ -41,17 +30,17 @@ component TreeRowView inherits Rectangle {
     callback toggle-expand();
     callback toggle-check();
 
-    height: 26px;
-    background: root.current ? Palette.selection-background.with-alpha(25%)
-        : hover.has-hover ? Palette.foreground.with-alpha(5%) : transparent;
+    height: 32px;
+    border-radius: 5px;
+    background: root.current ? Theme.faint : hover.has-hover ? Theme.soft : transparent;
 
     // Not a list item: with that role a screen reader gets no check state on Windows and no name
     // on macOS, because AccessKit then uses their place for the selection and the check state.
     accessible-role: checkbox;
     accessible-label: root.data.name;
-    accessible-description: "Level " + (root.data.depth + 1)
-        + (root.data.check == 2 ? ", partly selected" : "")
-        + (root.data.note != "" ? ", " + root.data.note : "");
+    accessible-description: @tr("Level {}", root.data.depth + 1)
+        + (root.data.check == 2 ? ", " + @tr("partly selected") : "")
+        + (root.data.note != TreeNote.none ? ", " + Strings.tree-note(root.data.note) : "");
     accessible-enabled: root.data.enabled;
     accessible-checkable: true;
     accessible-checked: root.data.check == 1;
@@ -70,18 +59,15 @@ component TreeRowView inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 6px + root.data.depth * 18px;
-        padding-right: 10px;
-        spacing: 6px;
+        padding-left: 4px + root.data.depth * 20px;
+        padding-right: 14px;
+        spacing: 7px;
 
         Rectangle {
-            width: 16px;
-            if root.data.is-dir && !root.data.loading: Image {
-                width: 12px;
-                height: 12px;
-                source: root.data.expanded ? @image-url("icons/down.svg") : @image-url("icons/right.svg");
-                colorize: Palette.foreground;
-                accessible-role: none;
+            width: 22px;
+            if root.data.is-dir && !root.data.loading: Icon {
+                size: 17px;
+                source: root.data.expanded ? Icons.down : Icons.right;
             }
             if root.data.loading: Spinner {
                 width: 14px;
@@ -93,7 +79,7 @@ component TreeRowView inherits Rectangle {
             }
         }
         Rectangle {
-            width: 18px;
+            width: 21px;
             CheckMark {
                 check: root.data.check;
                 enabled: root.data.enabled;
@@ -102,22 +88,24 @@ component TreeRowView inherits Rectangle {
                 clicked => { root.pressed(); root.toggle-check(); }
             }
         }
-        Text {
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 18px;
+                source: root.data.is-dir ? Icons.folder : Icons.file;
+                colorize: root.data.is-dir ? Theme.blue : Theme.sub;
+            }
+        }
+        Label {
             text: root.data.name;
             horizontal-stretch: 1;
-            vertical-alignment: center;
-            overflow: elide;
-            font-weight: root.data.is-dir ? 600 : 400;
-            color: Palette.foreground;
-            opacity: root.data.check == 0 ? 60% : 100%;
-            accessible-role: none;
+            color: root.data.check == 0 ? Theme.sub : Theme.ink;
         }
-        Text {
-            text: root.data.note != "" ? root.data.note : root.data.size;
-            vertical-alignment: center;
-            color: Palette.foreground;
-            opacity: 65%;
-            accessible-role: none;
+        Label {
+            text: root.data.note != TreeNote.none ? Strings.tree-note(root.data.note)
+                : root.data.has-size ? Strings.size(root.data.size) : "";
+            font-size: 13px;
+            color: Theme.sub;
         }
     }
 }
@@ -125,6 +113,8 @@ component TreeRowView inherits Rectangle {
 export component TreeView inherits Rectangle {
     in property <[TreeRow]> rows;
     in-out property <int> current-row;
+    // Why there are no rows.
+    in property <string> note;
     callback toggle-expand(int);
     callback toggle-check(int);
     pure callback parent-row(int) -> int;
@@ -140,20 +130,28 @@ export component TreeView inherits Rectangle {
         }
     }
 
-    private property <int> page: max(1, floor(view.visible-height / 26px) - 1);
+    private property <int> page: max(1, floor(view.visible-height / 32px) - 1);
+
+    init => { scope.focus(); }
 
     scope := FocusScope {
         accessible-role: list;
-        accessible-label: "Files";
+        accessible-label: @tr("Files");
+        accessible-description: root.note;
         accessible-orientation: Orientation.vertical;
         accessible-item-count: root.rows.length;
         accessible-delegate-focus: root.current-row;
 
-        focus-changed-event => { root.focused(self.has-focus); }
+        focus-gained(reason) => {
+            Input.focused(reason);
+            root.focused(true);
+        }
+        focus-lost => { root.focused(false); }
         key-pressed(event) => {
             if event.modifiers.control || event.modifiers.alt || event.modifiers.meta || root.rows.length == 0 {
                 return reject;
             }
+            Input.keyboard = true;
             if event.text == Key.UpArrow {
                 root.go-to(root.current-row - 1);
             } else if event.text == Key.DownArrow {
@@ -200,6 +198,7 @@ export component TreeView inherits Rectangle {
                 count: root.rows.length;
                 current: index == root.current-row;
                 pressed => {
+                    Input.keyboard = false;
                     root.current-row = index;
                     scope.focus();
                 }

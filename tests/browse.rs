@@ -49,5 +49,5 @@ fn one_level_at_a_time_with_unusual_names() {
     assert_eq!(browse(&syncthing.client(), "f", "dir/sub").unwrap()[0].size, 4);
 
     let unknown = syncthing.client().browse("other", "").unwrap_err();
-    assert!(matches!(unknown, Error::Http(..)), "{unknown}");
+    assert!(matches!(unknown, Error::Http(..)), "{unknown:?}");
 }

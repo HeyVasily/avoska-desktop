@@ -1,18 +1,20 @@
+import { ConnState, PauseAction, TrayKind } from "types.slint";
+import { Strings } from "strings.slint";
+
 export component Tray inherits SystemTrayIcon {
-    // 0 offline, 1 idle, 2 syncing, 3 paused, 4 error
-    in property <int> state;
-    in property <string> status;
-    in property <bool> paused;
-    in property <bool> connected;
+    in property <TrayKind> kind;
+    in property <ConnState> connection;
+    in property <PauseAction> action;
+    private property <string> status: Strings.tray(root.kind, root.connection);
 
     callback open();
-    callback pause(bool);
+    callback pause(PauseAction);
     callback quit();
 
-    icon: root.state == 1 ? @image-url("icons/tray-idle.png")
-        : root.state == 2 ? @image-url("icons/tray-syncing.png")
-        : root.state == 3 ? @image-url("icons/tray-paused.png")
-        : root.state == 4 ? @image-url("icons/tray-error.png")
+    icon: root.kind == TrayKind.idle || root.kind == TrayKind.waiting ? @image-url("icons/tray-idle.png")
+        : root.kind == TrayKind.syncing ? @image-url("icons/tray-syncing.png")
+        : root.kind == TrayKind.paused ? @image-url("icons/tray-paused.png")
+        : root.kind == TrayKind.error ? @image-url("icons/tray-error.png")
         : @image-url("icons/tray-offline.png");
     tooltip: "Avoska: " + root.status;
     title: "Avoska";
@@ -25,17 +27,16 @@ export component Tray inherits SystemTrayIcon {
         }
         MenuSeparator { }
         MenuItem {
-            title: "Open";
+            title: @tr("Open");
             activated => { root.open(); }
         }
-        MenuItem {
-            title: root.paused ? "Resume syncing" : "Pause syncing";
-            enabled: root.connected;
-            activated => { root.pause(!root.paused); }
+        if root.action != PauseAction.none: MenuItem {
+            title: root.action == PauseAction.resume ? @tr("Resume syncing") : @tr("Pause syncing");
+            activated => { root.pause(root.action); }
         }
         MenuSeparator { }
         MenuItem {
-            title: "Quit";
+            title: @tr("Quit");
             activated => { root.quit(); }
         }
     }

@@ -1,0 +1,575 @@
+import { AboutSlint, LineEdit, ListView } from "std-widgets.slint";
+import { CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, RowState } from "types.slint";
+import { Data } from "data.slint";
+import { Icons, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, Label, Line, Link, Paragraph, RowBtn, Toggle } from "controls.slint";
+import { CellMark, StateLabel } from "matrix.slint";
+import { TreeView } from "tree.slint";
+
+component SubTitle inherits Text {
+    color: Theme.ink;
+    font-size: 16px;
+    font-weight: 700;
+}
+
+component Note inherits Rectangle {
+    in property <string> text;
+    border-radius: 8px;
+    background: Theme.soft;
+    VerticalLayout {
+        padding: 12px;
+        padding-left: 14px;
+        padding-right: 14px;
+        Paragraph { text: root.text; }
+    }
+}
+
+// Where the folder of a dialog is shared, or what the device of a dialog shares. Only for reading.
+component ShareRow inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <CellData> cell;
+    in property <bool> last;
+    accessible-role: checkbox;
+    accessible-label: root.name;
+    accessible-description: root.detail;
+    accessible-checkable: true;
+    accessible-checked: root.cell.state != CellState.off && root.cell.state != CellState.offered;
+    accessible-read-only: true;
+    height: 54px;
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 18px;
+        spacing: 13px;
+        @children
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Label {
+                text: root.name;
+                font-weight: 600;
+            }
+            Label {
+                text: root.detail;
+                font-size: 12.5px;
+                color: Theme.sub;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            CellMark { data: root.cell; }
+        }
+    }
+    if !root.last: Line {
+        y: parent.height - 1px;
+    }
+}
+
+// The arrows scroll the list, because nothing in it can have the focus.
+component ShareList inherits Rectangle {
+    in property <string> label;
+    in property <int> count;
+    in-out property <length> offset;
+    in property <length> view-height;
+    preferred-height: root.count * 54px;
+    min-height: min(root.count, 2) * 54px;
+    vertical-stretch: 1;
+    scope := FocusScope {
+        enabled: root.count * 54px > root.view-height;
+        accessible-role: AccessibleRole.list;
+        accessible-label: root.label;
+        accessible-item-count: root.count;
+        key-pressed(event) => {
+            if event.text == Key.UpArrow {
+                root.offset = min(0px, root.offset + 54px);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                root.offset = max(root.view-height - root.count * 54px, root.offset - 54px);
+                return accept;
+            }
+            return reject;
+        }
+        @children
+    }
+    FocusFrame { active: scope.has-focus; }
+}
+
+component IdRow inherits HorizontalLayout {
+    in property <string> id;
+    spacing: 12px;
+    Rectangle {
+        horizontal-stretch: 1;
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: field.has-focus ? Theme.blue : Theme.line;
+        background: Theme.soft;
+        VerticalLayout {
+            padding: 10px;
+            padding-left: 14px;
+            padding-right: 14px;
+            field := TextInput {
+                text: root.id;
+                read-only: true;
+                color: Theme.ink;
+                font-size: 14px;
+                // The groups fill two lines.
+                wrap: word-wrap;
+                accessible-label: @tr("Device ID");
+            }
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Btn {
+            text: @tr("Copy");
+            label: @tr("Copy device ID");
+            icon: Icons.copy;
+            has-icon: true;
+            clicked => {
+                field.select-all();
+                field.copy();
+            }
+        }
+    }
+}
+
+component FolderBody inherits VerticalLayout {
+    in property <FolderRow> folder: Data.folders[Data.subject];
+    spacing: 0px;
+    HorizontalLayout {
+        height: 32px;
+        spacing: 12px;
+        Text {
+            text: root.folder.path;
+            color: Theme.sub;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        StateLabel {
+            folder: root.folder;
+            font-size: 14px;
+            horizontal-stretch: 0;
+        }
+    }
+    if root.folder.state == RowState.error: Paragraph {
+        text: Strings.folder-error(root.folder.error, root.folder.failed-items);
+        color: Theme.bad;
+    }
+    HorizontalLayout {
+        height: 46px;
+        padding-left: 4px;
+        padding-right: 4px;
+        Text {
+            text: @tr("Mode on this computer");
+            color: Theme.ink;
+            font-weight: 600;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Strings.mode(root.folder.mode);
+            color: Theme.sub;
+            vertical-alignment: center;
+        }
+    }
+    Line { }
+    RowBtn {
+        height: 60px;
+        label: @tr("Choose files");
+        description: root.folder.dirty ? @tr("Selection not applied") : "";
+        clicked => { Data.open-dialog(DialogKind.files, Data.subject); }
+        init => { self.take-focus(); }
+        HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 8px;
+            spacing: 14px;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: Icons.folder;
+                    colorize: Theme.blue;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Label {
+                    text: @tr("Choose files");
+                    color: Theme.blue;
+                }
+                Label {
+                    text: root.folder.dirty ? @tr("Selection not applied") : Strings.size-and-files(root.folder, false);
+                    font-size: 12.5px;
+                    color: root.folder.dirty ? Theme.amber : Theme.sub;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: Icons.right;
+                    colorize: Theme.blue;
+                }
+            }
+        }
+    }
+    Line { }
+    Rectangle { height: 14px; }
+    SubTitle { text: @tr("Shared with"); }
+    Rectangle { height: 4px; }
+    if Data.devices.length == 0: Paragraph { text: @tr("There are no other devices."); }
+    ShareList {
+        label: @tr("Shared with");
+        count: Data.devices.length;
+        view-height: list.visible-height;
+        offset <=> list.content-y;
+        list := ListView {
+            accessible-role: none;
+            for device[index] in Data.devices: ShareRow {
+                width: list.visible-width;
+                name: device.name;
+                detail: Strings.cell(self.cell, device);
+                cell: root.folder.cells[index];
+                last: index == Data.devices.length - 1;
+                VerticalLayout {
+                    alignment: center;
+                    DeviceIcon {
+                        online: device.connected && !device.paused;
+                        paused: device.paused;
+                        behind: Theme.base;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DeviceBody inherits VerticalLayout {
+    in property <DeviceRow> device: Data.devices[Data.subject];
+    spacing: 0px;
+    HorizontalLayout {
+        height: 32px;
+        spacing: 12px;
+        Text {
+            text: Strings.device-detail(root.device) != "" ? Strings.device-detail(root.device)
+                : Strings.folder-count(root.device.folders);
+            color: Theme.sub;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Text {
+            text: Strings.device-state(root.device);
+            font-weight: 600;
+            color: !root.device.connected || root.device.paused ? Theme.sub
+                : root.device.percent < 100 ? Theme.blue : Theme.green;
+            vertical-alignment: center;
+        }
+    }
+    if root.device.introduced-by != "": Paragraph {
+        text: @tr("This device was added by {}.", root.device.introduced-by);
+    }
+    if !root.device.connected && !root.device.paused: VerticalLayout {
+        padding-top: 6px;
+        Note { text: @tr("Files are synced when both devices are online at the same time."); }
+    }
+    Rectangle { height: 12px; }
+    IdRow { id: root.device.id; }
+    Rectangle { height: 16px; }
+    SubTitle { text: @tr("Folders"); }
+    Rectangle { height: 4px; }
+    if Data.folders.length == 0: Paragraph { text: @tr("There are no folders on this computer yet."); }
+    ShareList {
+        label: @tr("Folders");
+        count: Data.folders.length;
+        view-height: list.visible-height;
+        offset <=> list.content-y;
+        list := ListView {
+            accessible-role: none;
+            for folder[index] in Data.folders: ShareRow {
+                width: list.visible-width;
+                name: folder.label;
+                detail: Strings.cell(self.cell, root.device);
+                cell: folder.cells[Data.subject];
+                last: index == Data.folders.length - 1;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 32px;
+                        height: 32px;
+                        source: Icons.folder-colored(folder.color);
+                        accessible-role: none;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component FilesBody inherits VerticalLayout {
+    spacing: 8px;
+    Note {
+        text: @tr("Uncheck an item to stop syncing it here. The copy on this computer stays and keeps taking up space. Nothing is removed from other devices.");
+    }
+    if Data.tree-notice != "": Paragraph {
+        text: Data.tree-notice;
+        color: Theme.amber;
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        min-height: 90px;
+        if Data.tree-placeholder != "": Text {
+            text: Data.tree-placeholder;
+            color: Theme.sub;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        // Always there, so that the keyboard stays in the dialog while something is loaded.
+        TreeView {
+            note: Data.tree-placeholder;
+            rows: Data.tree;
+            current-row <=> Data.current-row;
+            toggle-expand(row) => { Data.tree-toggle-expand(row); }
+            toggle-check(row) => { Data.tree-toggle-check(row); }
+            parent-row(row) => { Data.tree-parent-row(row) }
+            moved(row) => { Data.tree-moved(row); }
+            focused(focus) => { Data.tree-focused(focus); }
+        }
+    }
+    Paragraph {
+        text: @tr("If a file was deleted on another device meanwhile, checking it again brings it back, maybe as a conflict copy.");
+        font-size: 12.5px;
+    }
+}
+
+component AddFolderBody inherits VerticalLayout {
+    spacing: 8px;
+    Label { text: @tr("Name of the folder"); }
+    LineEdit {
+        height: 38px;
+        accessible-label: @tr("Name of the folder");
+        placeholder-text: @tr("The name of the directory");
+        text <=> Data.new-folder-name;
+        init => { self.focus(); }
+        accepted => { if !Data.adding { Data.pick-folder(); } }
+    }
+    Rectangle { height: 4px; }
+    Note { text: @tr("Next, choose the directory. It is on this computer only until it is shared with a device."); }
+}
+
+component OwnDeviceBody inherits VerticalLayout {
+    spacing: 14px;
+    Paragraph { text: @tr("Enter this ID on another device to connect it with this computer."); }
+    IdRow { id: Data.own-id; }
+}
+
+component SettingsBody inherits VerticalLayout {
+    spacing: 6px;
+    Toggle {
+        text: @tr("Start in the tray when I log in");
+        enabled: Data.autostart-known;
+        checked: Data.autostart;
+        toggled(on) => { Data.autostart-toggled(on); }
+        init => { self.take-focus(); }
+    }
+    Line { }
+    Rectangle { height: 8px; }
+    SubTitle { text: @tr("About"); }
+    Text {
+        text: @tr("Avoska Desktop {}", Data.app-version);
+        color: Theme.ink;
+    }
+    Paragraph { text: @tr("Desktop client for Syncthing, licensed under MPL-2.0."); }
+    Paragraph {
+        text: Data.syncthing-version == "" ? @tr("Syncthing: not connected") : @tr("Syncthing {}", Data.syncthing-version);
+    }
+    HorizontalLayout {
+        alignment: start;
+        AboutSlint {
+            width: 150px;
+            height: 116px;
+        }
+    }
+}
+
+// What went wrong, until it is dismissed.
+export component MessageBar inherits Rectangle {
+    border-radius: 8px;
+    background: Theme.bad.with-alpha(14%);
+    HorizontalLayout {
+        padding: 8px;
+        padding-left: 14px;
+        spacing: 10px;
+        Text {
+            text: Data.message;
+            color: Theme.ink;
+            font-size: 13px;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            accessible-live-region: assertive;
+        }
+        VerticalLayout {
+            alignment: center;
+            Btn {
+                text: @tr("Dismiss");
+                clicked => { Data.message = ""; }
+            }
+        }
+    }
+}
+
+// One card for all dialogs. A dialog that follows another one takes its place.
+export component DialogCard inherits Rectangle {
+    in property <length> space-x;
+    in property <length> space-y;
+    private property <DialogKind> kind: Data.dialog;
+    private property <bool> wide: root.kind == DialogKind.folder || root.kind == DialogKind.device || root.kind == DialogKind.files
+        || root.kind == DialogKind.own-device;
+    private property <string> title: root.kind == DialogKind.folder || root.kind == DialogKind.files ? Data.folders[Data.subject].label
+        : root.kind == DialogKind.device ? Data.devices[Data.subject].name
+        : root.kind == DialogKind.add-folder ? @tr("Add a folder")
+        : root.kind == DialogKind.own-device ? Data.own-name : @tr("Settings");
+
+    width: min(root.space-x, root.wide ? 590px : 500px);
+    height: root.kind == DialogKind.files ? min(root.space-y, 740px) : min(root.space-y, card.preferred-height);
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: Theme.edge;
+    background: Theme.base;
+    drop-shadow-blur: 24px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #0003;
+    accessible-role: region;
+    accessible-label: root.title;
+
+    // Clicks beside the controls belong to the card, not to the shade behind it.
+    TouchArea { }
+    card := VerticalLayout {
+        HorizontalLayout {
+            height: Theme.compact ? 58px : 70px;
+            padding-left: 22px;
+            padding-right: 18px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                if root.kind == DialogKind.folder || root.kind == DialogKind.files: Image {
+                    width: 36px;
+                    height: 36px;
+                    source: Icons.folder-colored(Data.folders[Data.subject].color);
+                    accessible-role: none;
+                }
+                if root.kind == DialogKind.device: DeviceIcon {
+                    size: 25px;
+                    online: Data.devices[Data.subject].connected && !Data.devices[Data.subject].paused;
+                    paused: Data.devices[Data.subject].paused;
+                    behind: Theme.base;
+                }
+                if root.kind == DialogKind.add-folder: Icon {
+                    size: 24px;
+                    source: Icons.folder;
+                }
+                if root.kind == DialogKind.own-device: Icon {
+                    size: 24px;
+                    source: Icons.laptop;
+                }
+                if root.kind == DialogKind.settings: Icon {
+                    size: 23px;
+                    source: Icons.settings;
+                }
+            }
+            Label {
+                text: root.title;
+                font-size: 20px;
+                font-weight: 700;
+                horizontal-stretch: 1;
+            }
+            if root.kind == DialogKind.files: VerticalLayout {
+                alignment: center;
+                Link {
+                    text: @tr("Refresh");
+                    label: @tr("Refresh the files");
+                    icon: Icons.sync;
+                    enabled: !Data.tree-paused;
+                    clicked => { Data.refresh-tree(); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                IconBtn {
+                    icon: Icons.close;
+                    label: @tr("Close");
+                    clicked => { Data.close-dialog(); }
+                }
+            }
+        }
+        Line { }
+        VerticalLayout {
+            vertical-stretch: 1;
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-top: Theme.compact ? 12px : 18px;
+            padding-bottom: Theme.compact ? 12px : 18px;
+            spacing: 10px;
+            // A dialog can stay open while Syncthing restarts.
+            if Data.connection != ConnState.connected && root.kind != DialogKind.settings: Note {
+                text: Strings.connection(Data.connection);
+            }
+            if root.kind == DialogKind.folder: FolderBody { }
+            if root.kind == DialogKind.device: DeviceBody { }
+            if root.kind == DialogKind.files: FilesBody { }
+            if root.kind == DialogKind.add-folder: AddFolderBody { }
+            if root.kind == DialogKind.own-device: OwnDeviceBody { }
+            if root.kind == DialogKind.settings: SettingsBody { }
+            if Data.message != "": MessageBar { }
+        }
+        Line { }
+        HorizontalLayout {
+            height: Theme.compact ? 56px : 70px;
+            padding-right: 22px;
+            padding-left: 22px;
+            padding-top: (self.height - (Theme.compact ? 35px : 37px)) / 2;
+            padding-bottom: self.padding-top;
+            spacing: 12px;
+            Rectangle { horizontal-stretch: 1; }
+            if root.kind == DialogKind.files: Btn {
+                text: @tr("Discard");
+                enabled: Data.selection-dirty && !Data.applying;
+                clicked => { Data.discard-selection(); }
+            }
+            if root.kind == DialogKind.files: Btn {
+                text: @tr("Apply");
+                primary: true;
+                enabled: (Data.selection-dirty || Data.block-wins) && !Data.applying;
+                clicked => { Data.apply-selection(); }
+            }
+            if root.kind == DialogKind.add-folder: Btn {
+                text: @tr("Cancel");
+                clicked => { Data.close-dialog(); }
+            }
+            if root.kind == DialogKind.add-folder: Btn {
+                text: @tr("Choose directory…");
+                primary: true;
+                enabled: !Data.adding && Data.connection == ConnState.connected;
+                clicked => { Data.pick-folder(); }
+            }
+            // Not while there is no dialog yet: the button has to be created with its dialog.
+            if root.kind != DialogKind.files && root.kind != DialogKind.add-folder && root.kind != DialogKind.none: Btn {
+                text: @tr("Done");
+                primary: true;
+                clicked => { Data.close-dialog(); }
+                init => {
+                    // The other dialogs begin with a control of their own.
+                    if Data.dialog == DialogKind.device || Data.dialog == DialogKind.own-device {
+                        self.take-focus();
+                    }
+                }
+            }
+        }
+    }
+}

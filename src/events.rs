@@ -1,18 +1,21 @@
 //! The connection to Syncthing: finds it, loads the whole state, then follows its events.
 
-use crate::client::{Client, Error};
+use crate::client::{Client, Error, Session};
+use crate::edit;
 use crate::locate::{Located, Locator};
-use crate::state::{Conn, Effect, Shared, TrayState};
+use crate::problem::{Msg, Problem};
+use crate::state::{ConnState, Effect, Failure, Shared, TrayState};
 use crate::statelog;
-use crate::types::Event;
+use crate::types::{Event, SystemVersion};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// One fixed list: every different list is a separate buffer in Syncthing until it exits.
 const MASK: &str = "StateChanged,FolderSummary,FolderCompletion,FolderErrors,FolderPaused,\
-    FolderResumed,DeviceConnected,DeviceDisconnected,DevicePaused,DeviceResumed,ConfigSaved";
+    FolderResumed,DeviceConnected,DeviceDisconnected,DevicePaused,DeviceResumed,ConfigSaved,\
+    PendingDevicesChanged,PendingFoldersChanged";
 const POLL: Duration = Duration::from_secs(60);
 const PUSH_INTERVAL: Duration = Duration::from_secs(1);
 const BACKOFF: [u64; 5] = [1, 2, 5, 10, 30];
@@ -51,10 +54,10 @@ pub enum Notice {
     /// The state changed while the window is visible.
     Changed,
     Tray(TrayState),
-    Failed {
-        title: String,
-        text: String,
-    },
+    Failed(Failure),
+    Unreachable(Problem),
+    /// The file of the application cannot be saved.
+    NotSaved(Problem),
 }
 
 pub enum Ctl {
@@ -70,6 +73,9 @@ pub struct Watcher {
     notify: Box<dyn Fn(Notice) + Send>,
     tray: Option<TrayState>,
     last_push: Option<Instant>,
+    /// Why the file could not be saved the last time.
+    unsaved: Option<Problem>,
+    quit: bool,
 }
 
 impl Watcher {
@@ -79,7 +85,16 @@ impl Watcher {
         ctl: Receiver<Ctl>,
         notify: Box<dyn Fn(Notice) + Send>,
     ) -> Self {
-        Self { shared, locator, ctl, notify, tray: None, last_push: None }
+        Self {
+            shared,
+            locator,
+            ctl,
+            notify,
+            tray: None,
+            last_push: None,
+            unsaved: None,
+            quit: false,
+        }
     }
 
     /// Returns when the application quits.
@@ -87,7 +102,7 @@ impl Watcher {
         let mut step = 0;
         let mut lost: Option<Instant> = None;
         loop {
-            let (conn, text) = match self.attempt() {
+            let (conn, problem) = match self.attempt() {
                 Attempt::Dropped => {
                     lost = Some(Instant::now());
                     step = 0;
@@ -96,18 +111,15 @@ impl Watcher {
                     }
                     continue;
                 }
-                Attempt::Failed(conn, text) => (conn, text),
+                Attempt::Failed(conn, problem) => (conn, problem),
             };
             // A restart of Syncthing takes a moment and is not worth a notification.
             if lost.is_some_and(|since| since.elapsed() > Duration::from_secs(3)) {
                 lost = None;
-                (self.notify)(Notice::Failed {
-                    title: "Syncthing is not reachable".into(),
-                    text: text.clone(),
-                });
+                (self.notify)(Notice::Unreachable(problem.clone()));
             }
-            self.disconnected(conn, text);
-            let slow = matches!(conn, Conn::NotFound | Conn::Unsupported);
+            self.disconnected(conn, problem);
+            let slow = matches!(conn, ConnState::NotFound | ConnState::Unsupported);
             let seconds = if slow { 30 } else { BACKOFF[step] };
             step = (step + 1).min(BACKOFF.len() - 1);
             match self.wait(Duration::from_secs(seconds)) {
@@ -120,6 +132,9 @@ impl Watcher {
 
     /// Some(true): a retry was asked for; None: quit.
     fn wait(&self, time: Duration) -> Option<bool> {
+        if self.quit {
+            return None;
+        }
         let mut answer = match self.ctl.recv_timeout(time) {
             Ok(Ctl::RetryNow) => true,
             Ok(Ctl::Quit) | Err(RecvTimeoutError::Disconnected) => return None,
@@ -134,13 +149,13 @@ impl Watcher {
         Some(answer)
     }
 
-    fn disconnected(&mut self, conn: Conn, text: String) {
+    fn disconnected(&mut self, conn: ConnState, problem: Problem) {
         self.shared.set_client(None);
         let changed = {
             let mut state = self.shared.state();
-            let changed = state.conn != conn || state.conn_text != text;
+            let changed = state.conn != conn || state.problem != problem;
             state.conn = conn;
-            state.conn_text = text;
+            state.problem = problem;
             changed
         };
         if changed {
@@ -157,16 +172,23 @@ impl Watcher {
                 Located::Found(endpoint) => endpoint,
                 Located::NotFound(dirs) => {
                     let dirs: Vec<_> = dirs.iter().map(|dir| dir.display().to_string()).collect();
-                    let text = format!("No Syncthing configuration in: {}", dirs.join(", "));
-                    return Attempt::Failed(Conn::NotFound, text);
+                    let problem = Problem::new(Msg::ConfigNotFound, dirs.join(", "));
+                    return Attempt::Failed(ConnState::NotFound, problem);
                 }
-                Located::Unsupported(reason) => {
-                    return Attempt::Failed(Conn::Unsupported, reason);
+                Located::Unsupported(problem) => {
+                    return Attempt::Failed(ConnState::Unsupported, problem);
                 }
             };
             let client = Client::new(&endpoint);
-            let error = match self.load(&client) {
-                Ok(cursor) => {
+            let version = client.version();
+            if let Ok(SystemVersion { version, .. }) = &version
+                && !is_supported(version)
+            {
+                let problem = Problem::new(Msg::TooOld, version);
+                return Attempt::Failed(ConnState::Unsupported, problem);
+            }
+            let error = match version.and_then(|version| self.load(client, version)) {
+                Ok((session, cursor)) => {
                     statelog::log("ready", || {
                         let state = self.shared.state();
                         json!({
@@ -176,7 +198,7 @@ impl Watcher {
                         })
                     });
                     self.publish(true);
-                    let error = self.follow(&client, cursor);
+                    let error = self.follow(&session, cursor);
                     statelog::log("dropped", || json!({ "restart": error.is_none() }));
                     return Attempt::Dropped;
                 }
@@ -187,84 +209,91 @@ impl Watcher {
                 self.locator.forget();
                 continue;
             }
-            let conn =
-                if matches!(error, Error::Auth) { Conn::AuthFailed } else { Conn::NotRunning };
-            return Attempt::Failed(conn, error.to_string());
+            let conn = if matches!(error, Error::Auth) {
+                ConnState::AuthFailed
+            } else {
+                ConnState::NotRunning
+            };
+            return Attempt::Failed(conn, error.into());
         }
     }
 
     /// The subscription comes first and the state second, so nothing in between is missed.
-    fn load(&mut self, client: &Client) -> Result<Cursor, Error> {
-        let status = client.system_status()?;
-        let newest = client.events(MASK, 0, 1, Duration::ZERO)?;
+    fn load(&mut self, client: Client, version: SystemVersion) -> Result<(Session, Cursor), Error> {
+        let own_id = client.system_status()?.my_id;
+        let session = Session { client, own_id };
+        let newest = session.events(MASK, 0, 1, Duration::ZERO)?;
         let cursor = Cursor::at(newest.last());
-        let version = client.version()?;
         {
             let mut state = self.shared.state();
-            state.my_id = status.my_id;
+            state.set_my_id(&session.own_id);
             state.version = version;
         }
-        self.load_config(client, true)?;
-        let connections = client.connections()?.connections;
-        let pairs: Vec<(String, String)> = {
-            let mut state = self.shared.state();
-            for (id, device) in &mut state.devices {
-                device.connected = connections.get(id).is_some_and(|found| found.connected);
-            }
-            let folders = state.folders.iter().filter(|(_, folder)| !folder.paused);
-            folders
-                .flat_map(|(id, folder)| {
-                    let known = folder.devices.iter().filter(|id| state.devices.contains_key(*id));
-                    known.map(|device| (id.clone(), device.clone()))
-                })
-                .collect()
-        };
-        for (folder, device) in pairs {
-            match client.completion(&folder, &device) {
-                Ok(answer) => self.shared.state().set_completion(answer),
-                Err(error) if error.is_disconnect() => return Err(error),
-                Err(_) => {}
-            }
-        }
-        self.shared.set_client(Some(client.clone()));
+        self.load_config(&session, true)?;
+        self.load_offers(&session)?;
+        self.shared.set_client(Some(session.clone()));
         let mut state = self.shared.state();
-        state.conn = Conn::Connected;
+        state.conn = ConnState::Connected;
         state.connects += 1;
-        state.conn_text.clear();
-        Ok(cursor)
+        state.problem = Problem::default();
+        Ok((session, cursor))
     }
 
-    /// Loads the configuration and the status of new folders, or of all of them.
-    fn load_config(&mut self, client: &Client, all: bool) -> Result<(), Error> {
-        let config = client.config()?;
-        let folders = {
-            let mut state = self.shared.state();
-            let new = state.set_config(config);
-            if all { state.active_folders() } else { new }
-        };
+    /// Loads the configuration and what is not known yet about the folders and shares in it, or
+    /// everything about them.
+    fn load_config(&mut self, client: &Session, all: bool) -> Result<(), Error> {
+        let unsaved = edit::load_config(&self.shared, client)?;
+        if self.unsaved != unsaved {
+            self.unsaved = unsaved;
+            if let Some(problem) = self.unsaved.clone() {
+                (self.notify)(Notice::NotSaved(problem));
+            }
+        }
+        // The event about the connection of a new device can have come before the device.
+        let connections = client.connections()?.connections;
+        let statistics = client.device_statistics()?;
+        self.shared.state().set_connections(&connections, &statistics);
+        self.load_answers(client, all)
+    }
+
+    fn load_answers(&self, client: &Client, all: bool) -> Result<(), Error> {
+        let folders = self.shared.state().missing_statuses(all);
         for folder in folders {
-            match client.folder_status(&folder) {
-                Ok(status) => {
-                    let effect = self.shared.state().set_folder_status(&folder, status);
-                    self.report(effect);
-                }
-                Err(error) if error.is_disconnect() => return Err(error),
-                // The folder can be gone or paused again by now; an event will tell.
-                Err(_) => {}
+            if let Some(status) = known(client.folder_status(&folder))? {
+                let effect = self.shared.state().set_folder_status(&folder, status);
+                self.report(effect);
+            }
+        }
+        let pairs = self.shared.state().missing_completions(all);
+        for (folder, device) in pairs {
+            if let Some(answer) = known(client.completion(&folder, &device))? {
+                self.shared.state().set_completion(answer);
             }
         }
         Ok(())
     }
 
-    /// None when Syncthing has restarted or events were lost, else the error.
-    fn follow(&mut self, client: &Client, mut cursor: Cursor) -> Option<Error> {
+    fn load_offers(&self, client: &Client) -> Result<(), Error> {
+        let pending = client.pending_folders()?;
+        self.shared.state().set_offers(pending);
+        Ok(())
+    }
+
+    /// None when Syncthing has restarted, events were lost or the application quits, else the error.
+    fn follow(&mut self, client: &Session, mut cursor: Cursor) -> Option<Error> {
         let mut pending = false;
         loop {
+            if self.quits() {
+                return None;
+            }
             let wait = if pending { PUSH_INTERVAL } else { POLL };
             let events = match client.events(MASK, cursor.id, 0, wait) {
                 Ok(events) => events,
                 Err(error) => return Some(error),
             };
+            if self.quits() {
+                return None;
+            }
             if events.is_empty() && !pending {
                 match client.events(MASK, 0, 1, Duration::ZERO) {
                     Ok(newest) if cursor.is_ahead_of(newest.last()) => return None,
@@ -272,17 +301,21 @@ impl Watcher {
                     Err(error) => return Some(error),
                 }
             }
-            let mut reload = false;
+            let (mut reload, mut offers) = (false, false);
             for event in &events {
                 if !cursor.advance(event) {
                     return None;
                 }
                 let effect = self.shared.state().apply(event);
                 reload |= effect == Effect::ReloadConfig;
+                offers |= effect == Effect::ReloadPending;
                 self.report(effect);
                 log_event(event);
             }
             if reload && let Err(error) = self.load_config(client, false) {
+                return Some(error);
+            }
+            if offers && let Err(error) = self.load_offers(client) {
                 return Some(error);
             }
             let changed = pending || !events.is_empty();
@@ -290,9 +323,21 @@ impl Watcher {
         }
     }
 
+    /// Connected already, so there is nothing to retry.
+    fn quits(&mut self) -> bool {
+        self.quit |= loop {
+            match self.ctl.try_recv() {
+                Ok(Ctl::RetryNow) => {}
+                Ok(Ctl::Quit) | Err(TryRecvError::Disconnected) => break true,
+                Err(TryRecvError::Empty) => break false,
+            }
+        };
+        self.quit
+    }
+
     fn report(&self, effect: Effect) {
-        if let Effect::Failed(folder, text) = effect {
-            (self.notify)(Notice::Failed { title: format!("Problem with {folder}"), text });
+        if let Effect::Failed(failure) = effect {
+            (self.notify)(Notice::Failed(failure));
         }
     }
 
@@ -317,10 +362,30 @@ impl Watcher {
     }
 }
 
+/// Only a broken connection is an error. The folder can be gone or paused by now, and then an
+/// event will tell.
+fn known<T>(answer: Result<T, Error>) -> Result<Option<T>, Error> {
+    match answer {
+        Ok(answer) => Ok(Some(answer)),
+        Err(error) if error.is_disconnect() => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
 enum Attempt {
     /// The connection worked and is lost now.
     Dropped,
-    Failed(Conn, String),
+    Failed(ConnState, Problem),
+}
+
+/// Older versions do not say whether the other device has accepted a folder. A version that
+/// cannot be read is a build of a developer.
+fn is_supported(version: &str) -> bool {
+    let mut parts = version.trim_start_matches('v').split('.').map(|part| part.parse::<u32>().ok());
+    match (parts.next().flatten(), parts.next().flatten()) {
+        (Some(major), Some(minor)) => (major, minor) >= (1, 20),
+        _ => true,
+    }
 }
 
 fn log_event(event: &Event) {
@@ -337,7 +402,13 @@ mod tests {
     use super::*;
 
     fn event(id: u64, global_id: u64) -> Event {
-        Event { id, global_id, kind: String::new(), data: serde_json::Value::Null }
+        Event {
+            id,
+            global_id,
+            kind: String::new(),
+            time: String::new(),
+            data: serde_json::Value::Null,
+        }
     }
 
     #[test]
@@ -348,6 +419,15 @@ mod tests {
         assert!(!{ start }.advance(&event(6, 40)), "another run of Syncthing");
         assert!(!{ start }.advance(&event(1, 91)), "counting started again");
         assert!(Cursor::default().advance(&event(1, 7)));
+    }
+
+    #[test]
+    fn supported_versions() {
+        for (version, supported) in
+            [("v1.19.2", false), ("v1.20.0", true), ("v2.2.0-rc.1", true), ("unknown-dev", true)]
+        {
+            assert_eq!(is_supported(version), supported, "{version}");
+        }
     }
 
     #[test]

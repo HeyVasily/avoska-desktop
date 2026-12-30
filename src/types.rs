@@ -1,6 +1,7 @@
 //! The parts of Syncthing's REST answers that the application reads.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
@@ -32,6 +33,16 @@ pub struct FolderConfig {
 pub struct FolderDevice {
     #[serde(rename = "deviceID")]
     pub device_id: String,
+    /// The device that has added this share, or nothing.
+    #[serde(default, rename = "introducedBy")]
+    pub introduced_by: String,
+    /// The password itself is not kept.
+    #[serde(default, rename = "encryptionPassword", deserialize_with = "is_not_empty")]
+    pub encrypted: bool,
+}
+
+fn is_not_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(!std::borrow::Cow::<str>::deserialize(d)?.is_empty())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -42,6 +53,8 @@ pub struct DeviceConfig {
     pub name: String,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default, rename = "introducedBy")]
+    pub introduced_by: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -62,13 +75,37 @@ pub struct SystemVersion {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Connections {
     #[serde(default)]
-    pub connections: std::collections::BTreeMap<String, Connection>,
+    pub connections: BTreeMap<String, Connection>,
+    #[serde(default)]
+    pub total: Traffic,
+}
+
+/// The bytes of all connections since Syncthing was started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Traffic {
+    pub in_bytes_total: u64,
+    pub out_bytes_total: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Connection {
     #[serde(default)]
     pub connected: bool,
+}
+
+/// `/rest/stats/device` for one device.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeviceStatistics {
+    pub last_seen: String,
+}
+
+/// `/rest/cluster/pending/folders` for one folder: which devices offer it.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PendingFolder {
+    pub offered_by: BTreeMap<String, serde::de::IgnoredAny>,
 }
 
 /// `/rest/db/status` and the `summary` of a `FolderSummary` event.
@@ -78,6 +115,7 @@ pub struct FolderStatus {
     pub state: String,
     pub error: String,
     pub global_bytes: u64,
+    pub global_files: u64,
     pub global_total_items: u64,
     pub need_bytes: u64,
     pub need_total_items: u64,
@@ -90,9 +128,15 @@ pub struct FolderStatus {
 pub struct Completion {
     pub folder: String,
     pub device: String,
-    pub completion: f64,
     pub global_bytes: u64,
     pub need_bytes: u64,
+    /// Files, directories and links, without those to delete.
+    pub need_items: u64,
+    pub need_deletes: u64,
+    /// What the device says about the folder; `unknown` until it has said something.
+    pub remote_state: String,
+    /// How much of the index of the device Syncthing has. 0 until it has shared the folder.
+    pub sequence: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,6 +146,8 @@ pub struct Event {
     pub global_id: u64,
     #[serde(rename = "type")]
     pub kind: String,
+    #[serde(default)]
+    pub time: String,
     #[serde(default)]
     pub data: serde_json::Value,
 }

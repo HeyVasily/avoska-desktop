@@ -1,0 +1,226 @@
+//! What happens between two requests, against a pretended Syncthing that the tests can stop there.
+
+use avoska_desktop::client::{ApiKey, Client, Endpoint, Session};
+use avoska_desktop::edit;
+use avoska_desktop::local::Local;
+use avoska_desktop::problem::Msg;
+use avoska_desktop::selection::Rules;
+use avoska_desktop::state::Shared;
+use avoska_desktop::worker::{self, FileCommand, FolderRef, Reply, apply};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, mpsc};
+
+/// Called before each answer with the request, such as `GET /rest/config`, and the configuration.
+/// False makes the request fail.
+type Hook = Box<dyn FnMut(&str, &mut Value) -> bool + Send>;
+
+struct Fake {
+    session: Session,
+    config: Arc<Mutex<Value>>,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+fn fake(config: Value, mut hook: Hook) -> Fake {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = Endpoint { addr: listener.local_addr().unwrap(), key: ApiKey::new("key") };
+    let session = Session { client: Client::new(&endpoint), own_id: "ONE".into() };
+    let config = Arc::new(Mutex::new(config));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let (shown, seen) = (config.clone(), requests.clone());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            answer(stream.unwrap(), &mut hook, &shown, &seen);
+        }
+    });
+    Fake { session, config, requests }
+}
+
+fn answer(
+    mut stream: TcpStream,
+    hook: &mut Hook,
+    config: &Mutex<Value>,
+    requests: &Mutex<Vec<String>>,
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut lines = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        if line.trim().is_empty() {
+            break;
+        }
+        lines.push(line.to_lowercase());
+        if lines.len() == 1 {
+            lines[0] = line;
+        }
+    }
+    let length = lines.iter().find_map(|it| it.strip_prefix("content-length:"));
+    let mut body = vec![0; length.map_or(0, |it| it.trim().parse().unwrap())];
+    reader.read_exact(&mut body).unwrap();
+    let target = lines[0].split([' ', '?']).take(2).collect::<Vec<_>>().join(" ");
+    requests.lock().unwrap().push(target.clone());
+
+    let mut config = config.lock().unwrap();
+    let done = hook(&target, &mut config);
+    let text = if !done {
+        "refused".to_owned()
+    } else if let Some(id) = target.strip_prefix("PATCH /rest/config/devices/") {
+        let change: Value = serde_json::from_slice(&body).unwrap();
+        *device(&mut config, id) = change["paused"].clone();
+        String::new()
+    } else if target == "GET /rest/config" {
+        config.to_string()
+    } else if target == "GET /rest/db/ignores" {
+        json!({ "ignore": [], "expanded": [] }).to_string()
+    } else {
+        // Every ignore file is stored and has an error.
+        let sent: Value = serde_json::from_slice(&body).unwrap();
+        json!({ "ignore": sent["ignore"], "error": "bad pattern" }).to_string()
+    };
+    let status = if done { "200 OK" } else { "500 Internal Server Error" };
+    write!(
+        stream,
+        "HTTP/1.1 {status}\r\nX-Syncthing-ID: ONE\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",
+        text.len()
+    )
+    .unwrap();
+}
+
+/// Whether the device is paused.
+fn device<'a>(config: &'a mut Value, id: &str) -> &'a mut Value {
+    let devices = config["devices"].as_array_mut().unwrap();
+    &mut devices.iter_mut().find(|it| it["deviceID"] == id).unwrap()["paused"]
+}
+
+fn devices(paused: bool) -> Value {
+    let device = |id: &str| json!({ "deviceID": id, "paused": paused });
+    json!({ "devices": [json!({ "deviceID": "ONE" }), device("A"), device("B")] })
+}
+
+/// The application with this record in its file.
+fn shared(record: Value) -> (Arc<Shared>, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.json");
+    std::fs::write(&path, json!({ "version": 1, "paused": record }).to_string()).unwrap();
+    let shared = Shared::new(Local::load(Some(path)));
+    shared.state().set_my_id("ONE");
+    (Arc::new(shared), dir)
+}
+
+fn ours(shared: &Shared, own_id: &str) -> Vec<String> {
+    shared.state().ours(own_id).iter().cloned().collect()
+}
+
+#[test]
+fn a_device_that_could_not_be_paused_is_not_ours() {
+    let (shared, dir) = shared(json!({}));
+    let path = dir.path().join("state.json");
+    let fake = fake(
+        devices(false),
+        Box::new(move |request, config| {
+            if request == "PATCH /rest/config/devices/A" {
+                // When the application ends now, only this one can have been paused by it.
+                let file = std::fs::read_to_string(&path).unwrap();
+                assert!(file.contains("\"A\"") && !file.contains("\"B\""), "{file}");
+            }
+            if request != "PATCH /rest/config/devices/B" {
+                return true;
+            }
+            // The user pauses it before the application looks again.
+            *device(config, "B") = json!(true);
+            false
+        }),
+    );
+    assert_eq!(edit::pause(&shared, &fake.session).unwrap_err().what, Msg::Http);
+    assert_eq!(edit::load_config(&shared, &fake.session).unwrap(), None);
+    assert_eq!(ours(&shared, "ONE"), ["A"]);
+    let file = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
+    assert!(file.contains("\"A\"") && !file.contains("\"B\""), "{file}");
+
+    edit::resume(&shared, &fake.session).unwrap();
+    let mut config = fake.config.lock().unwrap();
+    assert_eq!(
+        (device(&mut config, "A").clone(), device(&mut config, "B").clone()),
+        (json!(false), json!(true))
+    );
+}
+
+#[test]
+fn a_resume_during_a_change_of_the_syncthing_stays_with_its_own() {
+    let (shared, _dir) = shared(json!({ "ONE": ["A"], "TWO": ["A", "B"] }));
+    let other = shared.clone();
+    let fake = fake(
+        devices(true),
+        Box::new(move |request, _| {
+            if request == "GET /rest/config" {
+                // The event thread has found another Syncthing.
+                other.state().set_my_id("TWO");
+            }
+            true
+        }),
+    );
+    edit::resume(&shared, &fake.session).unwrap();
+    assert_eq!(edit::load_config(&shared, &fake.session).unwrap(), None);
+    assert!(ours(&shared, "ONE").is_empty());
+    assert_eq!(ours(&shared, "TWO"), ["A", "B"]);
+    assert!(shared.state().devices.is_empty(), "the devices of the other one are not known yet");
+    assert!(!fake.requests.lock().unwrap().contains(&"PATCH /rest/config/devices/B".to_owned()));
+}
+
+fn folder() -> (Value, FolderRef) {
+    let config = json!({ "folders": [{ "id": "f", "path": "/one" }] });
+    (config, FolderRef { syncthing: "ONE".into(), id: "f".into(), path: "/one".into() })
+}
+
+/// Applies a selection, and the folder gets another path at the given request. Returns the
+/// problem and how often the ignore file was written.
+fn applied_while_moving(at: &'static str) -> (Msg, usize) {
+    let (config, folder) = folder();
+    let fake = fake(
+        config,
+        Box::new(move |request, config| {
+            if request == at {
+                config["folders"][0]["path"] = json!("/other");
+            }
+            true
+        }),
+    );
+    let mut rules = Rules::default();
+    rules.set("a", false);
+    let problem = apply(&fake.session, false, &folder, &Rules::default(), &rules).unwrap_err();
+    let requests = fake.requests.lock().unwrap();
+    let writes = requests.iter().filter(|it| *it == "POST /rest/db/ignores").count();
+    (problem.what, writes)
+}
+
+#[test]
+fn a_selection_is_not_written_to_a_folder_that_moved_meanwhile() {
+    assert_eq!(applied_while_moving("GET /rest/db/ignores"), (Msg::FolderReplaced, 0));
+    // The old lines do not go to the new directory either.
+    assert_eq!(applied_while_moving("POST /rest/db/ignores"), (Msg::RefusedCheckFile, 1));
+    assert_eq!(applied_while_moving("never"), (Msg::Refused, 2));
+}
+
+#[test]
+fn only_the_folder_that_was_seen_is_listed() {
+    let (config, folder) = folder();
+    let fake = fake(config, Box::new(|_, _| true));
+    let (shared, _dir) = shared(json!({}));
+    shared.set_client(Some(fake.session.clone()));
+    let elsewhere = FolderRef { path: "/other".into(), ..folder.clone() };
+    let another_syncthing = FolderRef { syncthing: "TWO".into(), ..folder };
+    for folder in [elsewhere, another_syncthing] {
+        let (commands, commands_rx) = mpsc::channel();
+        let (replies, replies_rx) = mpsc::channel();
+        commands.send(FileCommand::Browse { folder, prefix: String::new(), request: 1 }).unwrap();
+        drop(commands);
+        worker::run_files(shared.clone(), commands_rx, |it| replies.send(it).unwrap());
+        let Reply::Browsed { entries, .. } = replies_rx.try_recv().unwrap() else {
+            panic!("no answer")
+        };
+        assert_eq!(entries.unwrap_err().what, Msg::FolderReplaced);
+    }
+    assert!(!fake.requests.lock().unwrap().contains(&"GET /rest/db/browse".to_owned()));
+}

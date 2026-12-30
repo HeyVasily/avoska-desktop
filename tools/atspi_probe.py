@@ -62,9 +62,12 @@ def events_during(task, seconds):
     events = []
 
     def seen(event):
-        source = event.source
-        events.append({"type": event.type, "detail": event.detail1, "name": source.get_name() if source else None,
-                       "role": role(source) if source else None})
+        source, name, kind = event.source, None, None
+        try:
+            name, kind = (source.get_name(), role(source)) if source else (None, None)
+        except GLib.GError:
+            pass  # a row that is out of view by now
+        events.append({"type": event.type, "detail": event.detail1, "name": name, "role": kind})
 
     listener = Atspi.EventListener.new(seen)
     for kind in ("object:state-changed", "object:active-descendant-changed", "object:children-changed", "focus"):

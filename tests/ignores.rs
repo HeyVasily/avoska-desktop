@@ -2,9 +2,10 @@
 
 mod common;
 
+use avoska_desktop::problem::Problem;
 use avoska_desktop::selection::Rules;
 use avoska_desktop::worker::{apply, load_selection, write_checked};
-use common::{Syncthing, wait_for};
+use common::{Syncthing, wait_for, wait_until};
 
 const WINDOWS: bool = cfg!(windows);
 
@@ -23,8 +24,8 @@ fn excluded(paths: &[&str]) -> Rules {
     rules
 }
 
-fn save(syncthing: &Syncthing, baseline: &Rules, rules: &Rules) -> Result<(), String> {
-    apply(&syncthing.client(), WINDOWS, "f", baseline, rules)
+fn save(syncthing: &Syncthing, baseline: &Rules, rules: &Rules) -> Result<(), Problem> {
+    apply(&syncthing.session(), WINDOWS, &syncthing.folder_ref("f"), baseline, rules)
 }
 
 #[test]
@@ -38,7 +39,7 @@ fn user_lines_survive_and_the_selection_reads_back() {
     let rules = excluded(&["a/b", "[x] {y} *?"]);
     save(&syncthing, &Rules::default(), &rules).unwrap();
     assert_eq!(ignore_file(&syncthing)[..user.len()], user);
-    let loaded = load_selection(&syncthing.client(), WINDOWS, "f").unwrap();
+    let loaded = load_selection(&syncthing.session(), WINDOWS, &syncthing.folder_ref("f")).unwrap();
     assert_eq!((&loaded.rules, loaded.user_patterns), (&rules, true));
 
     // User lines changed outside are carried over.
@@ -58,11 +59,11 @@ fn patterns_added_after_the_block_win_after_apply() {
     let mut lines = ignore_file(&one);
     lines.push("*.secret".into());
     one.client().set_ignores("f", &lines).unwrap();
-    assert!(load_selection(&one.client(), WINDOWS, "f").unwrap().block_wins);
+    assert!(load_selection(&one.session(), WINDOWS, &one.folder_ref("f")).unwrap().block_wins);
 
     save(&one, &rules, &rules).unwrap();
     assert_eq!(ignore_file(&one)[0], "*.secret");
-    assert!(!load_selection(&one.client(), WINDOWS, "f").unwrap().block_wins);
+    assert!(!load_selection(&one.session(), WINDOWS, &one.folder_ref("f")).unwrap().block_wins);
     for name in ["a.secret", "Documents/Reports/a.secret", "Documents/Reports/sent"] {
         one.write(name, "text");
     }
@@ -77,7 +78,7 @@ fn patterns_added_after_the_block_win_after_apply() {
 
 /// Loading and saving fail, and the file stays as it is.
 fn assert_locked(syncthing: &Syncthing, file: Option<&str>) {
-    load_selection(&syncthing.client(), WINDOWS, "f").unwrap_err();
+    load_selection(&syncthing.session(), WINDOWS, &syncthing.folder_ref("f")).unwrap_err();
     save(syncthing, &Rules::default(), &excluded(&["a"])).unwrap_err();
     assert_eq!(syncthing.read(".stignore").as_deref(), file);
 }
@@ -129,7 +130,7 @@ fn a_folder_in_the_home_directory_can_be_used() {
         syncthing.request("POST", "/rest/config/folders", folder);
         wait_for("the folder", || syncthing.client().folder_status(id).is_ok());
         assert_eq!(syncthing.client().ignores(id).unwrap().ignore, None);
-        load_selection(&syncthing.client(), WINDOWS, id).unwrap();
+        load_selection(&syncthing.session(), WINDOWS, &syncthing.folder_ref(id)).unwrap();
     }
 }
 
@@ -171,7 +172,10 @@ fn a_selection_changed_elsewhere_is_not_overwritten() {
     let theirs = excluded(&["theirs"]);
     save(&syncthing, &Rules::default(), &theirs).unwrap();
     save(&syncthing, &Rules::default(), &excluded(&["mine"])).unwrap_err();
-    assert_eq!(load_selection(&syncthing.client(), WINDOWS, "f").unwrap().rules, theirs);
+    assert_eq!(
+        load_selection(&syncthing.session(), WINDOWS, &syncthing.folder_ref("f")).unwrap().rules,
+        theirs
+    );
 }
 
 #[test]
@@ -181,18 +185,18 @@ fn a_refused_write_is_rolled_back() {
     set_user_lines(&syncthing, &["*.tmp"]);
     let old = ignore_file(&syncthing);
     let bad = [old.clone(), vec!["[".to_owned()]].concat();
-    write_checked(&syncthing.client(), "f", &old, &bad).unwrap_err();
+    write_checked(&syncthing.session(), &syncthing.folder_ref("f"), &old, &bad).unwrap_err();
     assert_eq!(ignore_file(&syncthing), old);
     syncthing.wait_idle();
 
     // What comes back is not what was sent: somebody else wrote it, so it stays.
     let sent = ["/a ".to_owned()];
-    write_checked(&syncthing.client(), "f", &old, &sent).unwrap_err();
+    write_checked(&syncthing.session(), &syncthing.folder_ref("f"), &old, &sent).unwrap_err();
     assert_eq!(ignore_file(&syncthing), ["/a"]);
 
     // A broken file of the user is reported and left alone.
     set_user_lines(&syncthing, &["["]);
-    load_selection(&syncthing.client(), WINDOWS, "f").unwrap_err();
+    load_selection(&syncthing.session(), WINDOWS, &syncthing.folder_ref("f")).unwrap_err();
     save(&syncthing, &Rules::default(), &excluded(&["a"])).unwrap_err();
     assert_eq!(ignore_file(&syncthing), ["["]);
 }
@@ -228,11 +232,17 @@ fn unusual_names_match_only_themselves() {
 #[test]
 fn unchecking_deletes_nothing_and_checking_again_loses_nothing() {
     let (one, two) = Syncthing::pair();
-    for name in ["d/stays", "d/edited", "d/deleted", "d/keep/in", "other"] {
+    let names = ["d/stays", "d/edited", "d/deleted", "d/keep/in", "other"];
+    for name in names {
         one.write(name, "old");
     }
     one.scan();
-    wait_for("the first sync", || two.read("d/keep/in").is_some() && two.read("other").is_some());
+    // All of them: a file that is still missing would never come after the selection.
+    let read = |names: &[&str]| names.iter().map(|it| two.read(it)).collect::<Vec<_>>();
+    let is = |text: &'static str| {
+        move |seen: &Vec<Option<String>>| seen.iter().all(|it| it.as_deref() == Some(text))
+    };
+    wait_until("the first sync", || read(&names), is("old"));
     two.wait_idle();
 
     let mut rules = excluded(&["d"]);
@@ -245,10 +255,8 @@ fn unchecking_deletes_nothing_and_checking_again_loses_nothing() {
     std::fs::remove_file(one.folder_path().join("d/deleted")).unwrap();
     one.write("other", "changed too");
     one.scan();
-    wait_for("the selected files", || {
-        two.read("other").as_deref() == Some("changed too")
-            && two.read("d/keep/in").as_deref() == Some("changed content")
-    });
+    wait_until("the first selected file", || read(&["other"]), is("changed too"));
+    wait_until("the other selected file", || read(&["d/keep/in"]), is("changed content"));
     two.wait_idle();
     for name in ["d/stays", "d/edited", "d/deleted"] {
         assert_eq!(two.read(name).as_deref(), Some("old"), "{name} was touched while unchecked");
@@ -258,19 +266,28 @@ fn unchecking_deletes_nothing_and_checking_again_loses_nothing() {
 
     save(&two, &rules, &Rules::default()).unwrap();
     two.scan();
-    wait_for("the update", || two.read("d/edited").as_deref() == Some("new and longer"));
+    wait_until("the update", || read(&["d/edited"]), is("new and longer"));
     // Deleted there and unchecked here: the copy comes back under a conflict name.
-    let conflict = |syncthing: &Syncthing| {
-        let entries = std::fs::read_dir(syncthing.folder_path().join("d")).unwrap();
-        entries.flatten().any(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            name.starts_with("deleted") && std::fs::read_to_string(entry.path()).unwrap() == "old"
-        })
+    let files = |syncthing: &Syncthing| -> Vec<(String, String)> {
+        let entries = std::fs::read_dir(syncthing.folder_path().join("d")).unwrap().flatten();
+        let named = entries.map(|it| (it.file_name().to_string_lossy().into_owned(), it.path()));
+        named
+            .map(|(name, path)| (name, std::fs::read_to_string(path).unwrap_or_default()))
+            .collect()
     };
-    wait_for("the kept copy on both devices", || {
-        one.scan();
-        two.scan();
-        conflict(&one) && conflict(&two)
-    });
+    wait_until(
+        "the kept copy on both devices",
+        || {
+            one.scan();
+            two.scan();
+            let status = two.client().folder_status("f").unwrap();
+            (files(&one), files(&two), status)
+        },
+        |(one, two, _)| {
+            let is_kept =
+                |(name, text): &(String, String)| name.starts_with("deleted") && text == "old";
+            one.iter().any(is_kept) && two.iter().any(is_kept)
+        },
+    );
     assert_eq!(two.read("d/stays").as_deref(), Some("old"));
 }

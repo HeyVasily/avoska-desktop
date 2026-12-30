@@ -1,7 +1,9 @@
 //! Blocking REST client for one Syncthing instance on the loopback interface.
 
+use crate::problem::{Msg, Problem};
 use crate::types::*;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -49,14 +51,14 @@ impl Error {
     }
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unreachable(reason) => write!(f, "Syncthing does not answer: {reason}"),
-            Self::NotSyncthing => f.write_str("the port is used by another program"),
-            Self::Auth => f.write_str("Syncthing refused the API key"),
-            Self::Http(code, text) => write!(f, "Syncthing answered {code}: {text}"),
-            Self::Decode(reason) => write!(f, "unexpected answer from Syncthing: {reason}"),
+impl From<Error> for Problem {
+    fn from(error: Error) -> Self {
+        match error {
+            Error::Unreachable(reason) => Self::new(Msg::Unreachable, reason),
+            Error::NotSyncthing => Msg::NotSyncthing.into(),
+            Error::Auth => Msg::Auth.into(),
+            Error::Http(code, text) => Self::new(Msg::Http, format!("{code} {text}")),
+            Error::Decode(reason) => Self::new(Msg::Decode, reason),
         }
     }
 }
@@ -70,6 +72,22 @@ pub struct Client {
     agent: ureq::Agent,
     base: String,
     key: ApiKey,
+}
+
+/// The client and the own ID of the Syncthing that answers it. They stay together, so that nothing
+/// that is known about one Syncthing is used for another after a new connection.
+#[derive(Clone)]
+pub struct Session {
+    pub client: Client,
+    pub own_id: String,
+}
+
+impl std::ops::Deref for Session {
+    type Target = Client;
+
+    fn deref(&self) -> &Client {
+        &self.client
+    }
 }
 
 impl Client {
@@ -110,9 +128,17 @@ impl Client {
         body: &serde_json::Value,
         timeout: Duration,
     ) -> Result<ureq::Body, Error> {
-        let request = self
-            .agent
-            .post(format!("{}{path}", self.base))
+        self.send(self.agent.post(format!("{}{path}", self.base)), query, body, timeout)
+    }
+
+    fn send(
+        &self,
+        request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        query: &[(&str, &str)],
+        body: &serde_json::Value,
+        timeout: Duration,
+    ) -> Result<ureq::Body, Error> {
+        let request = request
             .query_pairs(query.iter().copied())
             .header("X-API-Key", &self.key.0)
             .header("Content-Type", "application/json")
@@ -136,6 +162,16 @@ impl Client {
 
     pub fn connections(&self) -> Result<Connections, Error> {
         self.get("/rest/system/connections", &[], QUICK)
+    }
+
+    /// When each device was connected last.
+    pub fn device_statistics(&self) -> Result<BTreeMap<String, DeviceStatistics>, Error> {
+        self.get("/rest/stats/device", &[], QUICK)
+    }
+
+    /// Folders that other devices offer, by the ID of the folder.
+    pub fn pending_folders(&self) -> Result<BTreeMap<String, PendingFolder>, Error> {
+        self.get("/rest/cluster/pending/folders", &[], QUICK)
     }
 
     pub fn folder_status(&self, folder: &str) -> Result<FolderStatus, Error> {
@@ -187,17 +223,24 @@ impl Client {
         decode(self.post("/rest/db/ignores", &[("folder", folder)], &body, SLOW)?)
     }
 
-    pub fn set_all_paused(&self, paused: bool) -> Result<(), Error> {
-        let path = if paused { "/rest/system/pause" } else { "/rest/system/resume" };
-        self.post(path, &[], &serde_json::Value::Null, QUICK).map(drop)
+    pub fn folder_exists(&self, id: &str) -> Result<bool, Error> {
+        let path = format!("/rest/config/folders/{id}");
+        match self.get::<serde::de::IgnoredAny>(&path, &[], QUICK) {
+            Ok(_) => Ok(true),
+            Err(Error::Http(404, _)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
-    /// Adds a send-receive folder that is shared with nobody.
-    pub fn add_folder(&self, id: &str, label: &str, path: &str) -> Result<(), Error> {
-        let body = serde_json::json!({
-            "id": id, "label": label, "path": path, "type": "sendreceive",
-        });
-        self.post("/rest/config/folders", &[], &body, QUICK).map(drop)
+    // The configuration is changed only by `edit`, which knows the traps of these requests.
+
+    pub(crate) fn post_folder(&self, folder: &serde_json::Value) -> Result<(), Error> {
+        self.post("/rest/config/folders", &[], folder, QUICK).map(drop)
+    }
+
+    pub(crate) fn patch_device(&self, id: &str, change: &serde_json::Value) -> Result<(), Error> {
+        let request = self.agent.patch(format!("{}/rest/config/devices/{id}", self.base));
+        self.send(request, &[], change, QUICK).map(drop)
     }
 }
 
