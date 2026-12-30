@@ -25,18 +25,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read
+      checks: read
     outputs:
       found: ${{ steps.runs.outputs.found }}
     steps:
-      # A run that got no machine is cancelled and has no result, so the next one tries again.
+      # A job that got no machine is cancelled, which is no result, so the next run tries again. The run
+      # itself counts as failed then, so it cannot be asked.
       - id: runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          results=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
-            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")
-                   | select(.conclusion == "success" or .conclusion == "failure")] | length')
+          results=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" \
+            -f check_name='Checks (macOS)' -f filter=all -F per_page=100 \
+            --jq '[.check_runs[] | select(.conclusion == "success" or .conclusion == "failure")] | length')
           echo "Results on macOS for $GITHUB_SHA: $results"
           if [ "$results" = 0 ]; then echo found=true; else echo found=false; fi >> "$GITHUB_OUTPUT"
 
