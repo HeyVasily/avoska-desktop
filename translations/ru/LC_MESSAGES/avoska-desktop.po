@@ -39,11 +39,11 @@ msgstr "Подробнее"
 msgid "Folders"
 msgstr "Папки"
 
-#: ui/app.slint
+#: ui/app.slint ui/dialogs.slint
 msgid "Connect device"
 msgstr "Подключить устройство"
 
-#: ui/app.slint
+#: ui/app.slint ui/share.slint
 msgid "Add folder"
 msgstr "Добавить папку"
 
@@ -167,7 +167,7 @@ msgstr "Сверьте этот код с кодом на другом устр�
 msgid "Device without a name"
 msgstr "Устройство без названия"
 
-#: ui/connect.slint
+#: ui/connect.slint ui/share.slint
 msgid "Declined before"
 msgstr "Отклонено раньше"
 
@@ -192,14 +192,6 @@ msgid "{} has added this device and can add it again."
 msgstr "Это устройство добавлено через «{}» и может появиться снова."
 
 #: ui/connect.slint
-msgid "There are no requests. When a device wants to connect to this computer, it appears here."
-msgstr "Запросов нет. Когда устройство захочет подключиться к этому компьютеру, оно появится здесь."
-
-#: ui/connect.slint
-msgid "These devices want to connect to this computer."
-msgstr "Эти устройства хотят подключиться к этому компьютеру."
-
-#: ui/connect.slint
 msgid "Requests"
 msgstr "Запросы"
 
@@ -207,15 +199,15 @@ msgstr "Запросы"
 msgid "Declined"
 msgstr "Отклонённые"
 
-#: ui/connect.slint
+#: ui/connect.slint ui/share.slint
 msgid "Decline permanently"
 msgstr "Отклонить насовсем"
 
-#: ui/connect.slint
+#: ui/connect.slint ui/share.slint
 msgid "Decline"
 msgstr "Отклонить"
 
-#: ui/connect.slint
+#: ui/connect.slint ui/share.slint
 msgid "Back"
 msgstr "Назад"
 
@@ -243,7 +235,7 @@ msgstr "Скопировать"
 msgid "Copy device ID"
 msgstr "Скопировать код устройства"
 
-#: ui/dialogs.slint
+#: ui/dialogs.slint ui/share.slint
 msgid "Mode on this computer"
 msgstr "Режим на этом компьютере"
 
@@ -287,17 +279,13 @@ msgstr "Снимите отметку, чтобы остановить обме�
 msgid "If a file was deleted on another device meanwhile, checking it again brings it back, maybe as a conflict copy."
 msgstr "Если за это время файл удалят на другом устройстве, повторный выбор вернёт его, возможно, как конфликтную копию."
 
-#: ui/dialogs.slint
+#: ui/share.slint
 msgid "Name of the folder"
 msgstr "Название папки"
 
-#: ui/dialogs.slint
+#: ui/share.slint
 msgid "The name of the directory"
 msgstr "Имя каталога"
-
-#: ui/dialogs.slint
-msgid "Next, choose the directory. It is on this computer only until it is shared with a device."
-msgstr "На следующем шаге выберите каталог. Папка будет только на этом компьютере, пока вы не поделитесь ею с устройством."
 
 #: ui/dialogs.slint
 msgid "Start in the tray when I log in"
@@ -375,11 +363,11 @@ msgstr "Отменить изменения"
 msgid "Apply"
 msgstr "Применить"
 
-#: ui/connect.slint ui/dialogs.slint
+#: ui/connect.slint ui/share.slint
 msgid "Cancel"
 msgstr "Отмена"
 
-#: ui/dialogs.slint
+#: ui/share.slint
 msgid "Choose directory…"
 msgstr "Выбрать каталог…"
 
@@ -493,7 +481,7 @@ msgstr "Не обновлено"
 msgid "Differs from others"
 msgstr "Отличается от других"
 
-#: ui/strings.slint
+#: ui/dialogs.slint ui/strings.slint
 msgid "Waiting for an answer"
 msgstr "Ждём ответа"
 
@@ -681,10 +669,6 @@ msgstr "Другие устройства ещё не приняли папки.
 #: ui/strings.slint
 msgid "The folders are only on this computer."
 msgstr "Папки есть только на этом компьютере."
-
-#: ui/strings.slint
-msgid "They were paused in Syncthing. Resume them there."
-msgstr "Пауза включена в Syncthing. Снять её можно там же."
 
 #: ui/strings.slint
 msgid "Connect a device to sync with it."
@@ -957,3 +941,223 @@ msgstr "Для связи нужно подтверждение с обеих с
 #: ui/connect.slint
 msgid "Open the ID on the other device and enter all eight groups here. In Syncthing it is under Actions, Show ID."
 msgstr "Откройте код на другом устройстве и введите здесь все восемь групп. В Syncthing он в меню «Действия», «Показать ID»."
+
+#: ui/strings.slint
+msgid "A folder is offered"
+msgstr "Предлагают папку"
+
+#: ui/share.slint
+msgid "Accept folder"
+msgstr "Принять"
+
+#: ui/share.slint
+msgid "Both devices have to be online at the same time. Only you choose the path and the mode."
+msgstr "Оба устройства должны быть в сети одновременно. Путь и режим выбираете только вы."
+
+#: ui/share.slint
+msgid "Choose…"
+msgstr "Выбрать…"
+
+#: ui/dialogs.slint
+msgid "Connect"
+msgstr "Подключить"
+
+#: ui/share.slint
+msgid "Do not show further offers of this folder"
+msgstr "Не показывать новые предложения этой папки"
+
+#: ui/strings.slint
+msgid "The ID of this folder contains “/”. Accept or change it in Syncthing."
+msgstr "В ID этой папки есть «/». Примите или измените её в Syncthing."
+
+#: ui/strings.slint
+msgid "Enter the full path of the directory."
+msgstr "Введите полный путь к каталогу."
+
+#: ui/share.slint
+msgid "Everything in this directory becomes a part of the folder and is synced with the devices that share it."
+msgstr "Всё, что есть в этом каталоге, станет частью папки и будет синхронизироваться с устройствами, которым она доступна."
+
+#: ui/lists.slint
+msgid "Folder from {0}, {1}"
+msgstr "Папка от «{0}», {1}"
+
+#: ui/share.slint
+msgid "From {0}, {1}"
+msgstr "От «{0}», {1}"
+
+#: ui/dialogs.slint
+msgid "Incoming folder"
+msgstr "Входящая папка"
+
+#: ui/share.slint
+msgid "Its owner chooses there where to save it."
+msgstr "Получатель выбирает место для папки на своём устройстве."
+
+#: ui/share.slint
+msgid "Next, choose the devices to share it with."
+msgstr "На следующем шаге выберите устройства для обмена."
+
+#: ui/strings.slint
+msgid "Offer the folder"
+msgstr "Предложить папку"
+
+#: ui/strings.slint
+msgid "Offline · offer the folder"
+msgstr "Не в сети · предложить папку"
+
+#: ui/strings.slint
+msgid "Open a folder to resume it."
+msgstr "Откройте папку, чтобы возобновить её."
+
+#: ui/share.slint
+msgid "Path on this computer"
+msgstr "Путь на этом компьютере"
+
+#: ui/dialogs.slint ui/share.slint
+msgid "Remove from this computer"
+msgstr "Убрать с этого компьютера"
+
+#: ui/dialogs.slint
+msgid "Remove from this computer?"
+msgstr "Убрать с этого компьютера?"
+
+#: ui/dialogs.slint ui/share.slint
+msgid "Resume"
+msgstr "Возобновить"
+
+#: ui/dialogs.slint
+msgid "Resume the folder?"
+msgstr "Возобновить папку?"
+
+#: ui/share.slint
+msgid "Revoke"
+msgstr "Отозвать"
+
+#: ui/share.slint
+msgid "Stop sharing"
+msgstr "Прекратить обмен"
+
+#: ui/dialogs.slint
+msgid "Stop sharing?"
+msgstr "Прекратить обмен?"
+
+#: ui/share.slint
+msgid "Syncthing does not keep whether a declined folder is encrypted. If it is, accept it in Syncthing."
+msgstr "Syncthing не помнит, зашифрована ли отклонённая папка. Если да, примите её в Syncthing."
+
+#: ui/share.slint
+msgid "The changes that were made on all devices during the pause are synced."
+msgstr "Изменения, сделанные на всех устройствах за время паузы, синхронизируются."
+
+#: ui/share.slint
+msgid "The device encrypts this folder. It is only stored here and cannot be read. The transfer begins when the devices connect the next time."
+msgstr "Устройство шифрует эту папку. Здесь она только хранится, прочитать её нельзя. Передача начнётся, когда устройства соединятся в следующий раз."
+
+#: ui/strings.slint
+msgid "The device has accepted the folder meanwhile. Nothing was changed."
+msgstr "Устройство тем временем приняло папку. Ничего не изменено."
+
+#: ui/strings.slint
+msgid "The directory cannot be used: {}"
+msgstr "Каталог нельзя использовать: {}"
+
+#: ui/share.slint
+msgid "The files stay in {}. The other devices keep theirs. If one of them goes on sharing the folder, its offer appears in the inbox."
+msgstr "Файлы останутся в {}. На других устройствах тоже ничего не удалится. Если какое-то из них продолжит делиться папкой, предложение появится во входящих."
+
+#: ui/share.slint
+msgid "The files that were received stay on both devices."
+msgstr "Уже полученные файлы останутся на обоих устройствах."
+
+#: ui/share.slint
+msgid "The folder goes to the declined ones in the inbox. You can accept it from there later."
+msgstr "Папка попадёт в список отклонённых во входящих. Позже её можно принять оттуда."
+
+#: ui/strings.slint
+msgid "The folder has another directory now. Nothing was changed."
+msgstr "У папки теперь другой каталог. Ничего не изменено."
+
+#: ui/strings.slint
+msgid "The folder is not shared any more, but new offers of it will still be shown: {}"
+msgstr "Обмен папкой прекращён, но новые предложения всё ещё будут появляться: {}"
+
+#: ui/strings.slint
+msgid "The folder is not shared with this device any more."
+msgstr "Папка больше не доступна этому устройству."
+
+#: ui/share.slint
+msgid "The folder “{0}” is offered to {1}."
+msgstr "Папка «{0}» предложена устройству «{1}»."
+
+#: ui/strings.slint
+msgid "The mode was changed somewhere else. Nothing was done."
+msgstr "Режим изменили в другом месте. Ничего не сделано."
+
+#: ui/share.slint
+msgid "The offer appears there when both devices are online."
+msgstr "Предложение появится, когда оба устройства будут в сети."
+
+#: ui/strings.slint
+msgid "The offer has changed. Nothing was done; open it again."
+msgstr "Предложение изменилось. Ничего не сделано, откройте его снова."
+
+#: ui/share.slint
+msgid "There are files in {} already."
+msgstr "В {} уже есть файлы."
+
+#: ui/connect.slint
+msgid "There are no requests. When a device wants to connect to this computer or offers a folder, it appears here."
+msgstr "Запросов нет. Когда устройство захочет подключиться к этому компьютеру или предложит папку, это появится здесь."
+
+#: ui/strings.slint
+msgid "This device is set as untrusted, so it gets folders only with a password. Share them in Syncthing."
+msgstr "Устройство отмечено как недоверенное, поэтому получает папки только с паролем. Поделитесь ими в Syncthing."
+
+#: ui/strings.slint
+msgid "This device offers the folder encrypted, and that needs a password. Share it in Syncthing."
+msgstr "Устройство предлагает папку зашифрованной, для этого нужен пароль. Настройте обмен в Syncthing."
+
+#: ui/strings.slint
+msgid "This folder holds encrypted data. Change with whom it is shared in Syncthing."
+msgstr "В этой папке зашифрованные данные. С кем ей делиться, меняйте в Syncthing."
+
+#: ui/strings.slint
+msgid "This offer is not open any more."
+msgstr "Этого предложения больше нет."
+
+#: ui/share.slint
+msgid "Use this directory"
+msgstr "Использовать каталог"
+
+#: ui/dialogs.slint
+msgid "Use this directory?"
+msgstr "Использовать этот каталог?"
+
+#: ui/share.slint
+msgid "Where to save it"
+msgstr "Куда сохранить"
+
+#: ui/share.slint
+msgid "You already have this folder at {0}. When you accept, it is shared with {1}, and the files of both devices are put together."
+msgstr "Эта папка у вас уже есть: {0}. Если принять, она станет общей с устройством «{1}», а файлы обоих устройств объединятся."
+
+#: ui/strings.slint
+msgid "{0} offers the folder {1}. The offer is in the inbox."
+msgstr "Устройство «{0}» предлагает папку «{1}». Предложение во входящих."
+
+#: ui/share.slint
+msgid "{} has added this share and can add it again."
+msgstr "Этот обмен добавило устройство «{}», оно может добавить его снова."
+
+#: ui/share.slint
+msgid "“{0}” will no longer be synced between this computer and {1}."
+msgstr "«{0}» больше не будет обновляться между этим компьютером и устройством «{1}»."
+
+#: ui/share.slint
+msgid "“{}” is paused. Resume syncing it?"
+msgstr "Папка «{}» на паузе. Возобновить синхронизацию?"
+
+#: ui/share.slint
+msgid "“{}” will no longer be synced on this computer."
+msgstr "«{}» больше не будет синхронизироваться на этом компьютере."

@@ -1,3 +1,5 @@
+import { LineEdit } from "std-widgets.slint";
+import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 
 export component Icon inherits Image {
@@ -40,6 +42,36 @@ export component Note inherits Rectangle {
         padding-left: 14px;
         padding-right: 14px;
         Paragraph { text: root.text; }
+    }
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> placeholder;
+    in-out property <string> text <=> edit.text;
+    in property <bool> read-only <=> edit.read-only;
+    // Else the text ends where the limit of a name is.
+    in property <bool> unlimited;
+    callback accepted();
+    callback edited();
+
+    public function take-focus() {
+        edit.focus();
+    }
+
+    spacing: 5px;
+    Label { text: root.label; }
+    edit := LineEdit {
+        height: 36px;
+        accessible-label: root.label;
+        placeholder-text: root.placeholder;
+        accepted => { root.accepted(); }
+        edited(text) => {
+            if !root.unlimited && Data.limited(text) != text {
+                self.text = Data.limited(text);
+            }
+            root.edited();
+        }
     }
 }
 
@@ -115,7 +147,10 @@ export component Pressable inherits Rectangle {
         focus-gained(reason) => { Input.focused(reason); }
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
-                root.clicked();
+                // A key that is held must not answer the question that it has opened.
+                if !event.repeat {
+                    root.clicked();
+                }
                 return accept;
             }
             return reject;

@@ -7,6 +7,7 @@ pub mod edit;
 pub mod events;
 pub mod local;
 pub mod locate;
+pub mod place;
 pub mod problem;
 pub mod qr;
 pub mod selection;

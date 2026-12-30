@@ -80,18 +80,13 @@ def sync_both_ways(test, version):
     here, there = test.dir / "picked-here", test.dir / "picked-there"
     here.mkdir()
     pair.open_window(AVOSKA_E2E_PICK_FOLDER=str(here))
-    pair.mcp.open_dialog(pair.app, "Add folder", "AddFolder")
-    pair.mcp.set_value("Name of the folder", "Общая folder")
-    pair.mcp.click("Choose directory…")
-    added = wait_for("the new folder", lambda: next(
-        (folder for folder in pair.one.get("/rest/config/folders") if folder["label"] == "Общая folder"), None))
-    # The window cannot share a folder yet, so this is done in Syncthing. Without the watcher the
-    # check decides when Syncthing looks at the files.
-    pair.one.request("PATCH", f"/rest/config/folders/{added['id']}", {
-        "devices": [*added["devices"], {"deviceID": pair.ids[1]}], "fsWatcherEnabled": False})
+    added = pair.add_in_the_window(None, "Общая folder")
+    # Without the watcher the check decides when Syncthing looks at the files.
+    pair.one.request("PATCH", f"/rest/config/folders/{added['id']}", {"fsWatcherEnabled": False})
+    pair.mcp.act("Общая folder, Laptop")
+    pair.app.wait("folder", action="share", ok=True)
     pair.two.add_folder(added["id"], "The same", there, [pair.ids[0]])
     folder = SharedFolder(pair, added["id"], here, there)
-    pair.app.wait("dialog", kind="None")
     pair.show(folder)
 
     change_everything(folder, here)
@@ -203,6 +198,21 @@ def use_in_the_window(pair, folder, name):
         pair.apply()
 
 
+def start_transfer(pair, folder, source, target, name):
+    """A big file on its way from `source` to `target`, stopped in the middle until `pair.link.release`."""
+    write(source / name, os.urandom(BIG))
+    pair.link.hold_after(BIG // 4)
+    # Only the source: the other device can be in the middle of the transfer at once, and stays there.
+    (pair.one if source == folder.here else pair.two).scan(folder.id)
+    seen = []
+
+    def halfway():
+        seen[:] = [pair.link.holding, sorted(entry.name for entry in target.iterdir())]
+        return pair.link.holding and any(name in entry and entry != name for entry in seen[1])
+    wait_for(lambda: f"{name} to be halfway, last seen {seen}", halfway, 60)
+    assert name not in tree(target, read=False), "the transfer is over already"
+
+
 @sync_check
 def sync_interrupted(test, version):
     """The network and each of the two Syncthings go away in the middle of a file and come back."""
@@ -213,19 +223,6 @@ def sync_interrupted(test, version):
     pair.open_window()
     pair.show(folder)
 
-    def start_transfer(source, target, name):
-        write(source / name, os.urandom(BIG))
-        pair.link.hold_after(BIG // 4)
-        # Only the source: the other device can be in the middle of the transfer at once, and stays there.
-        (pair.one if source == folder.here else pair.two).scan(folder.id)
-        seen = []
-
-        def halfway():
-            seen[:] = [pair.link.holding, sorted(entry.name for entry in target.iterdir())]
-            return pair.link.holding and any(name in entry and entry != name for entry in seen[1])
-        wait_for(lambda: f"{name} to be halfway, last seen {seen}", halfway, 60)
-        assert name not in tree(target, read=False), "the transfer is over already"
-
     def restart(syncthing, target, name):
         syncthing.stop()
         pair.link.release()
@@ -233,7 +230,7 @@ def sync_interrupted(test, version):
         syncthing.start()
         pair.wait_connected()
 
-    start_transfer(folder.there, folder.here, "cut.bin")
+    start_transfer(pair, folder, folder.there, folder.here, "cut.bin")
     pair.link.cut()
     pair.wait_connected(False)
     own, conflict = change_both_while_apart(folder, 1)
@@ -242,7 +239,7 @@ def sync_interrupted(test, version):
     pair.wait_connected()
     folder.expect_conflict(*conflict)
 
-    start_transfer(folder.there, folder.here, "download.bin")
+    start_transfer(pair, folder, folder.there, folder.here, "download.bin")
     mark = pair.app.mark()
     restart(pair.one, folder.here, "download.bin")
     pair.app.wait("ready", mark, seconds=60)
@@ -250,7 +247,7 @@ def sync_interrupted(test, version):
     pair.mcp.act("Refresh the files")
     pair.row("download.bin")
 
-    start_transfer(folder.here, folder.there, "upload.bin")
+    start_transfer(pair, folder, folder.here, folder.there, "upload.bin")
     restart(pair.two, folder.there, "upload.bin")
     folder.expect_same_as(folder.here)
     # The window still controls the Syncthing that was restarted.
@@ -264,6 +261,12 @@ def look_at_everything(pair):
     config = pair.one.get("/rest/config")
     for folder in config["folders"]:
         mcp.open_files(app, folder["label"])
+        mcp.close_dialog(app)
+        mcp.open_dialog(app, folder["label"], "Folder")
+        mcp.open_dialog(app, "Remove from this computer", "RemoveFolder")
+        mcp.open_dialog(app, "Cancel", "Folder")
+        if folder["paused"]:
+            mcp.open_dialog(app, "Resume", "ResumeFolder")
         mcp.close_dialog(app)
     mcp.click("Devices")
     for device in config["devices"]:
@@ -307,7 +310,7 @@ def table_shows_every_state(test, version):
 
     def cell(folder, device, description, checked=True):
         properties = mcp.expect(f"{folder}, {device}", description=description, checked=checked)
-        assert properties["accessibleReadOnly"], properties
+        assert not properties.get("accessibleReadOnly"), properties
 
     for device, state in (("Laptop", "Online"), ("Старый NAS", "Not connected yet"),
                           ("Vault", "Not connected yet"), ("Phone", "Paused")):
@@ -378,10 +381,8 @@ def existing_configuration_is_kept(test, version):
     pair.open_window(AVOSKA_E2E_PICK_FOLDER=str(picked))
     pair.resume()
     unchanged("Pausing, starting the application again and resuming")
-    pair.mcp.open_dialog(pair.app, "Add folder", "AddFolder")
-    pair.mcp.click("Choose directory…")
-    added = wait_for("the new folder", lambda: [folder for folder in pair.one.get("/rest/config/folders")
-                                                if Path(folder["path"]) == picked])
-    unchanged("Adding a folder", [folder["id"] for folder in added])
-    assert pair.DEFAULTS.items() <= added[0].items(), "the defaults for new folders were not used"
+    added = pair.add_in_the_window()
+    assert Path(added["path"]) == picked, added
+    unchanged("Adding a folder", [added["id"]])
+    assert pair.DEFAULTS.items() <= added.items(), "the defaults for new folders were not used"
     shared.expect_same_as(shared.here)

@@ -2,8 +2,9 @@
 
 mod common;
 
-use avoska_desktop::edit::{DeviceChange, Origin};
+use avoska_desktop::edit::{DeviceChange, NewFolder, Origin};
 use avoska_desktop::events::{Ctl, Notice, Watcher};
+use avoska_desktop::gen_ui::FolderMode;
 use avoska_desktop::local::Local;
 use avoska_desktop::locate::Locator;
 use avoska_desktop::problem::{Msg, Problem};
@@ -103,6 +104,8 @@ fn follows_start_changes_and_restart() {
         syncthing.request("POST", "/rest/db/scan?folder=f", json!(null));
     }
     running.wait_folder(FolderState::Error);
+    // The notice comes a moment after the state.
+    wait_for("the notice", || running.failures() > 0);
     assert_eq!(running.failures(), 1);
     std::fs::create_dir(&marker).unwrap();
     syncthing.scan();
@@ -132,7 +135,8 @@ fn command(running: &Running, command: Command) -> Result<(), Problem> {
     drop(commands);
     worker::run(running.shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
     match replies_rx.try_recv().unwrap() {
-        Reply::Paused(done) | Reply::FolderAdded(done) => done,
+        Reply::Paused(done) => done,
+        Reply::FolderAdded(done) => done.map(|(_, after)| assert_eq!(after, None)),
         Reply::DeviceChanged { done, .. } => done.map(|after| assert_eq!(after, None)),
         Reply::IdChecked { id, .. } => id.map(drop),
         other => panic!("{other:?}"),
@@ -270,7 +274,9 @@ fn a_new_folder_is_known_when_the_reply_comes() {
     let running = watch(&one);
     running.wait_conn(ConnState::Connected);
     let path = one.folder_path().to_str().unwrap().to_owned();
-    let add = Command::AddFolder { label: "New".into(), path };
+    let new =
+        NewFolder { label: "New".into(), path, mode: FolderMode::SendOnly, with_files: false };
+    let add = Command::AddFolder { syncthing: one.id(), new };
     assert_eq!(command(&running, add), Ok(()));
     let labels: Vec<String> =
         running.shared.state().folders.values().map(|it| it.label.clone()).collect();
@@ -290,7 +296,10 @@ fn a_new_folder_is_shared_with_nobody_and_overlaps_with_no_other() {
     std::fs::create_dir_all(base.join("photos/2025")).unwrap();
     let add = |path: &std::path::Path| {
         let path = path.to_str().unwrap().to_owned();
-        command(&running, Command::AddFolder { label: "New".into(), path })
+        let mode = FolderMode::SendReceive;
+        // One of them has a directory in it.
+        let new = NewFolder { label: "New".into(), path, mode, with_files: true };
+        command(&running, Command::AddFolder { syncthing: one.id(), new })
     };
     assert_eq!(add(&base.join("photos")), Ok(()));
     let folders = one.client().config().unwrap().folders;

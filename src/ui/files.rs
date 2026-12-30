@@ -75,11 +75,10 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 }
 
 impl Ui {
-    /// Which folder the ID stands for now.
-    fn folder_ref(&self, id: &str) -> Option<FolderRef> {
-        let state = self.shared.state();
-        let path = state.folders.get(id)?.path.clone();
-        Some(FolderRef { syncthing: state.my_id.clone(), id: id.to_owned(), path })
+    /// Which folder the ID stands for in the window. The state can be newer.
+    pub fn folder_ref(&self, id: &str) -> Option<FolderRef> {
+        let syncthing = self.data().get_own_id().into();
+        Some(FolderRef { syncthing, id: id.to_owned(), path: self.rows.path(id)? })
     }
 
     fn is_current(&self, folder: &FolderRef) -> bool {

@@ -33,6 +33,7 @@ from desktop import (TOOLS, App, Blocked, Desktop, LinuxDesktop, NoDesktop, maco
                      windows_tray_buttons)
 from mcp_client import Mcp
 from rest_checks import REST_CHECKS
+from share_checks import SHARE_CHECKS
 from sync_checks import SYNC_CHECKS
 from syncthing_fixture import Syncthing, connect, new_device_id, wait_for
 
@@ -222,10 +223,15 @@ def selection_and_folders(test):
     app.wait("dialog", mark, kind="AddFolder")
     mcp.set_value("Name of the folder", UNICODE)
     mcp.click("Choose directory…")
+    app.wait("picked", mark)
+    mcp.click("Path on this computer")
+    mcp.key("Return")
     added = wait_for("the new folder", lambda: next(
         (folder for folder in one.get("/rest/config/folders") if folder["label"] == UNICODE), None))
     assert Path(added["path"]) == picked and added["type"] == "sendreceive", added
     app.wait("added", ok=True)
+    app.wait("dialog", mark, kind="Folder")
+    mcp.close_dialog(app)
     mcp.expect(UNICODE, description="Only here, 0 B · 0 files")
 
     for label, paused in (("Pause syncing", True), ("Resume syncing", False)):
@@ -426,7 +432,7 @@ def large_table(test):
 @check("checks", on_x11)
 def small_window(test):
     """The smallest size: everything that can be used is inside the window, also in a dialog."""
-    one, _two = test.small_folders()
+    one, two = test.small_folders()
     app, mcp = test.mcp_app(one)
     window = wait_for("the window", lambda: test.desktop.window(app))
     run(["xdotool", "windowsize", "--sync", window, "800", "560"], test.desktop.env)
@@ -476,6 +482,34 @@ def small_window(test):
         inside(*labels)
         mcp.screenshot(test.output / f"{test.name}-{kind}.png")
 
+    # The dialogs about folders, also with the list of the modes open.
+    two.add_folder("offered", "Offered", test.dir / "offered", [one.id()])
+    mcp.expect("Inbox", description="2 requests")
+    mode, modes = "Mode on this computer", ("Send and receive", "Send only", "Receive only")
+    path, choose = "Path on this computer", "Choose directory…"
+    for label, kind, *labels in (
+            ("Close", "None"),
+            ("Add folder", "AddFolder", path, choose, "Name of the folder", mode, *modes, "Cancel"),
+            ("Close", "None"),
+            ("Family archive", "Folder", mode, *modes, "Choose files", "Connect device",
+             "Remove from this computer", "Done"),
+            ("Remove from this computer", "RemoveFolder", "Cancel", "Remove from this computer"),
+            ("Cancel", "Folder"), ("Close", "None"),
+            ("Family archive, Laptop", "StopShare", "Do not show further offers of this folder",
+             "Cancel", "Stop sharing"),
+            ("Cancel", "None"),
+            ("Inbox", "Inbox", asked, "Offered", "Done"),
+            ("Offered", "Offer", "Where to save it", choose, mode, *modes, "Decline permanently", "Decline",
+             "Accept folder")):
+        mcp.open_dialog(app, label, kind)
+        if mode in labels:
+            mcp.act(mode)
+        if kind == "Offer":
+            mcp.act("Decline permanently")
+            mcp.expect("Decline permanently", checked=True)
+        inside(*labels)
+        mcp.screenshot(test.output / f"{test.name}-{kind}.png")
+
 
 @check("checks")
 def light_and_dark(test):
@@ -511,7 +545,8 @@ def language(test):
 
 # Checks of the files on two devices, see sync_checks.py. They look at the disk and reach the window
 # through the MCP server, so on Linux one of the two sessions is enough.
-CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland") for name, function in SYNC_CHECKS + CONNECT_CHECKS]
+CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland")
+                     for name, function in SYNC_CHECKS + CONNECT_CHECKS + SHARE_CHECKS]
 # Checks without a window, see rest_checks.py. They belong to the suite `checks`.
 REST = [(name, function, lambda kind: True) for name, function in REST_CHECKS]
 
@@ -569,7 +604,7 @@ def keyboard(test):
 
 @check("checks")
 def table_keyboard(test):
-    """The cursor goes through devices, folders and cells, opens their dialogs and stays where it was."""
+    """The cursor goes through devices, folders and cells. Return opens a dialog or changes a cell."""
     from PIL import Image
     one, _two = test.small_folders()
     app = test.ready(one, focus=True)
@@ -584,9 +619,9 @@ def table_keyboard(test):
     steps = [("Right", "cursor", {"row": 1, "column": 1}), ("Up", "cursor", {"row": 0, "column": 1}),
              ("Return", "dialog", {"kind": "Device"}), ("Escape", "dialog", {"kind": "None"}),
              ("Down", "cursor", {"row": 1, "column": 1}), ("Down", "cursor", {"row": 2, "column": 1}),
+             ("Return", "folder", {"action": "share", "ok": True}), ("Home", "cursor", {"row": 2, "column": 0}),
              ("Return", "dialog", {"kind": "Folder"}), ("Escape", "dialog", {"kind": "None"}),
-             ("Home", "cursor", {"row": 2, "column": 0}), ("Up", "cursor", {"row": 1, "column": 0}),
-             ("End", "cursor", {"row": 1, "column": 1})]
+             ("Up", "cursor", {"row": 1, "column": 0}), ("End", "cursor", {"row": 1, "column": 1})]
     for number, (key, kind, fields) in enumerate(steps, 1):
         press(desktop, app, key, kind, **fields)
         time.sleep(0.2)
@@ -779,7 +814,8 @@ def accessibility(test):
         for name, checked, description in (("Family archive, Laptop", True, "Up to date"),
                                            ("Local notes, Laptop", False, "Not shared")):
             cell = elements["check box", name]
-            assert {"checkable", "read_only"} <= set(cell["states"]) and cell["description"] == description, cell
+            assert "checkable" in cell["states"] and "read_only" not in cell["states"], cell
+            assert cell["description"] == description, cell
             assert ("checked" in cell["states"]) == checked, cell
 
         # On Wayland the window gets the keyboard with the first key, which is focus news of its own.
@@ -821,6 +857,13 @@ def accessibility(test):
         press(desktop, app, "Escape", "dialog", kind="None")
         for _ in range(2):  # back to the table
             desktop.key("Tab")
+        # Return on a cell changes the share, after a question.
+        press(desktop, app, "Return", "dialog", kind="StopShare")
+        dialog = {(element["role"], element["name"]): element for element in probe("dump")}
+        assert ("landmark", "Stop sharing?") in dialog, sorted(dialog)
+        assert "checked" not in dialog["check box", "Do not show further offers of this folder"]["states"]
+        press(desktop, app, "Escape", "dialog", kind="None")
+        press(desktop, app, "Left", "cursor", row=1, column=0)
 
         open_files(desktop, app)
         elements = {(element["role"], element["name"]): element for element in probe("dump")}
@@ -907,7 +950,8 @@ def folder_dialog(test):
     picked.mkdir()
     desktop.key("shift+Tab")  # from the table to the button for a new folder
     press(desktop, app, "space", "dialog", kind="AddFolder")
-    desktop.key("Return")  # in the field for the name
+    desktop.key("Tab")  # from the field for the path to the button next to it
+    desktop.key("space")
     dialog = wait_for("the dialog", lambda: run(
         ["xdotool", "search", "--onlyvisible", "--class", "zenity"], desktop.env, check=False).split())[-1]
     run(["xdotool", "windowactivate", "--sync", dialog], desktop.env)
@@ -919,6 +963,9 @@ def folder_dialog(test):
         desktop.key(key)
     time.sleep(0.5)
     test.screenshot("chosen")
+    desktop.key("Return")
+    app.wait("picked")
+    desktop.key("shift+Tab")
     desktop.key("Return")
     wait_for("the new folder", lambda: any(
         folder["path"] == str(picked) for folder in one.get("/rest/config/folders")))

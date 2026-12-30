@@ -3,7 +3,8 @@
 
 use crate::client::Session;
 use crate::display;
-pub use crate::gen_ui::{CellState, ConnState, PauseAction, RowState, TrayKind};
+use crate::gen_ui::FolderMode;
+pub use crate::gen_ui::{CellLock, CellState, ConnState, PauseAction, RowState, TrayKind};
 use crate::local::{Local, Owners, Paused};
 use crate::problem::Problem;
 use crate::types::*;
@@ -46,7 +47,24 @@ pub struct Share {
     pub encrypted: bool,
 }
 
+/// Syncthing's name of the folder type.
+pub fn folder_type(mode: FolderMode) -> &'static str {
+    match mode {
+        FolderMode::SendReceive => "sendreceive",
+        FolderMode::SendOnly => "sendonly",
+        FolderMode::ReceiveOnly => "receiveonly",
+        FolderMode::Encrypted => "receiveencrypted",
+    }
+}
+
 impl Folder {
+    /// A type that this application does not know counts as the usual one, as in Syncthing.
+    pub fn mode(&self) -> FolderMode {
+        let modes = [FolderMode::SendOnly, FolderMode::ReceiveOnly, FolderMode::Encrypted];
+        let known = modes.into_iter().find(|it| folder_type(*it) == self.kind);
+        known.unwrap_or(FolderMode::SendReceive)
+    }
+
     /// Whether anything can be known about the folder on the device. During a pause it can
     /// change unnoticed.
     fn is_active(&self, device: &str) -> bool {
@@ -109,6 +127,8 @@ pub struct Device {
     pub paused: bool,
     pub connected: bool,
     pub introduced_by: String,
+    /// Syncthing shares a folder with it only with a password.
+    pub untrusted: bool,
     /// As Syncthing writes it; nothing when the device has never accepted a connection.
     pub last_seen: String,
     /// The answer for each folder that is shared with the device.
@@ -168,6 +188,8 @@ pub struct Cell {
     pub dim: bool,
     /// Of the folder on that device.
     pub progress: Progress,
+    /// Why this application does not change it.
+    pub lock: CellLock,
 }
 
 impl Cell {
@@ -214,12 +236,19 @@ pub struct AppState {
     pub folders: BTreeMap<String, Folder>,
     /// All devices but this one.
     pub devices: BTreeMap<String, Device>,
-    /// Folders that other devices offer, as (folder, device).
-    pub offers: BTreeSet<(String, String)>,
+    /// Folders that other devices offer, by (folder, device).
+    pub offers: BTreeMap<(String, String), Offer>,
+    /// Those whose offers Syncthing refuses, because the user has said so.
+    pub declined_offers: BTreeMap<(String, String), Offer>,
+    /// The directory in which Syncthing would create new folders.
+    pub new_folders_in: String,
     /// Unknown devices that want to connect, by their IDs.
     pub requests: BTreeMap<String, Request>,
     /// Devices whose requests Syncthing refuses, because the user has said so.
     pub declined: BTreeMap<String, Request>,
+    /// Devices whose connection is an accepted one, from the events. Also those that are not in the
+    /// configuration yet, because the event can come first.
+    pub answering: BTreeSet<String>,
     /// Devices that were connected here after they had asked, so nothing is left to do on them. Only
     /// for the text about the wait, and only in this run.
     pub accepted: BTreeSet<String>,
@@ -227,6 +256,9 @@ pub struct AppState {
     /// Syncthing, device). An entry stays when the request goes away: Syncthing brings a dismissed
     /// one back within a minute, and another Syncthing can be followed by the first one again.
     pub announced: BTreeSet<(String, String)>,
+    /// The same for the offers, as (own ID, folder, device). A dismissed one comes back with the next
+    /// connection.
+    pub announced_offers: BTreeSet<(String, String, String)>,
     /// Whose the devices are; the file of the application has the same.
     pub owners: Owners,
     /// The devices that this application has paused; see `edit`. The file only mirrors this.
@@ -239,13 +271,16 @@ impl AppState {
         self.paused_here.entry(own_id.to_owned()).or_default()
     }
 
-    /// Nothing that is known about one Syncthing is true for another.
+    /// Nothing that is known about one Syncthing is true for another. The connections are new ones
+    /// even in the same: events were missed.
     pub fn set_my_id(&mut self, own_id: &str) {
+        self.answering.clear();
         if self.my_id != own_id {
             self.my_id = own_id.to_owned();
             self.folders.clear();
             self.devices.clear();
             self.offers.clear();
+            self.declined_offers.clear();
             self.requests.clear();
             self.declined.clear();
             self.accepted.clear();
@@ -275,6 +310,8 @@ impl AppState {
         let ignored = config.ignored_devices.into_iter();
         self.declined =
             ignored.map(|it| (it.device_id, Request::new(&it.name, &it.address))).collect();
+        self.new_folders_in = config.defaults.folder.path;
+        self.declined_offers.clear();
         let mut old = std::mem::take(&mut self.devices);
         for device in config.devices {
             let id = device.device_id;
@@ -288,6 +325,11 @@ impl AppState {
             entry.given_name = device.name;
             entry.paused = device.paused;
             entry.introduced_by = device.introduced_by;
+            entry.untrusted = device.untrusted;
+            for folder in device.ignored_folders {
+                let offer = Offer { label: folder.label, ..Offer::default() };
+                self.declined_offers.insert((folder.id, id.clone()), offer);
+            }
             entry
                 .completion
                 .retain(|folder, _| self.folders.get(folder).is_some_and(|it| it.is_active(&id)));
@@ -339,7 +381,9 @@ impl AppState {
         statistics: &BTreeMap<String, DeviceStatistics>,
     ) {
         for (id, device) in &mut self.devices {
-            device.connected = connections.get(id).is_some_and(Connection::is_accepted);
+            device.connected = connections
+                .get(id)
+                .is_some_and(|it| it.is_accepted() || it.connected && self.answering.contains(id));
             let statistics = statistics.get(id);
             let seen = statistics.map_or("", |it| it.last_seen.as_str());
             // The start of the Unix time, in any time zone, stands for never.
@@ -352,7 +396,8 @@ impl AppState {
 
     pub fn set_offers(&mut self, pending: BTreeMap<String, PendingFolder>) {
         let pairs = |(folder, it): (String, PendingFolder)| {
-            it.offered_by.into_keys().map(move |device| (folder.clone(), device))
+            let offers = it.offered_by.into_iter();
+            offers.map(move |(device, it)| ((folder.clone(), device), Offer::from(&it)))
         };
         self.offers = pending.into_iter().flat_map(pairs).collect();
     }
@@ -368,6 +413,21 @@ impl AppState {
         requests
             .filter(|(id, _)| self.announced.insert((self.my_id.clone(), (*id).clone())))
             .map(|(id, it)| (id.clone(), it.clone()))
+            .collect()
+    }
+
+    /// The same for the offers, with the names of the device and the folder.
+    pub fn new_offers(&mut self) -> Vec<(String, String)> {
+        let offers = self.offers.iter();
+        offers
+            .filter(|((folder, device), _)| {
+                let key = (self.my_id.clone(), folder.clone(), device.clone());
+                self.announced_offers.insert(key)
+            })
+            .map(|((folder, device), offer)| {
+                let name = self.devices.get(device).map_or(short_id(device), |it| &it.name);
+                (name.to_owned(), offer.name(folder))
+            })
             .collect()
     }
 
@@ -436,6 +496,11 @@ impl AppState {
                 }
             }
             "DeviceConnected" | "DeviceDisconnected" => {
+                if event.kind == "DeviceDisconnected" {
+                    self.answering.remove(text("id"));
+                } else if event.data["deviceName"] != "" {
+                    self.answering.insert(text("id").to_owned());
+                }
                 if let Some(device) = self.devices.get_mut(text("id")) {
                     let was_connected = device.connected;
                     // A device that does not know this one gives no name and hangs up. If it only
@@ -448,6 +513,7 @@ impl AppState {
                 }
             }
             "ClusterConfigReceived" => {
+                self.answering.insert(text("device").to_owned());
                 if let Some(device) = self.devices.get_mut(text("device")) {
                     device.connected = true;
                     device.last_seen = event.time.clone();
@@ -482,12 +548,10 @@ impl AppState {
         let known = device.completion.get(folder_id);
         let is_unknown =
             known.is_none_or(|it| !["valid", "paused", "notSharing"].contains(&&*it.remote_state));
-        let state = if !folder.shares.contains_key(device_id) {
-            if self.offers.contains(&(folder_id.clone(), device_id.clone())) {
-                CellState::Offered
-            } else {
-                CellState::Off
-            }
+        let offer = self.offers.get(&(folder_id.clone(), device_id.clone()));
+        let is_shared = folder.shares.contains_key(device_id);
+        let state = if !is_shared {
+            if offer.is_some() { CellState::Offered } else { CellState::Off }
         } else if folder.paused {
             // Syncthing says nothing about it, only that it is shared.
             CellState::Shared
@@ -505,8 +569,14 @@ impl AppState {
                 _ => CellState::Waiting,
             }
         };
+        let lock = if is_shared && folder.mode() != FolderMode::Encrypted {
+            CellLock::None
+        } else {
+            lock(Some(folder), Some(device), offer)
+        };
         Cell {
             state,
+            lock,
             dim: folder.paused || !device.is_active() || (state == CellState::Shared && is_unknown),
             progress: known.map_or_else(Progress::default, |it| Progress {
                 global: it.global_bytes,
@@ -607,15 +677,62 @@ impl Request {
     }
 }
 
+/// What a device says about a folder that it offers. The label is the original: it is compared.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub label: String,
+    /// The device encrypts what it sends to this one.
+    pub receive_encrypted: bool,
+    /// The device has only encrypted data and needs the password from this one.
+    pub remote_encrypted: bool,
+}
+
+impl Offer {
+    pub fn is_encrypted(&self) -> bool {
+        self.receive_encrypted || self.remote_encrypted
+    }
+
+    /// For the window.
+    pub fn name(&self, folder: &str) -> String {
+        shown(&self.label, folder)
+    }
+}
+
+impl From<&FolderOffer> for Offer {
+    fn from(it: &FolderOffer) -> Self {
+        Self {
+            label: it.label.clone(),
+            receive_encrypted: it.receive_encrypted,
+            remote_encrypted: it.remote_encrypted,
+        }
+    }
+}
+
 /// The first group of a device ID.
 pub fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
 
+/// Why the folder cannot be shared with the device, or its offer not accepted. Without a folder it
+/// is new here.
+pub fn lock(folder: Option<&Folder>, device: Option<&Device>, offer: Option<&Offer>) -> CellLock {
+    if folder.is_some_and(|it| it.mode() == FolderMode::Encrypted) {
+        CellLock::EncryptedFolder
+    } else if folder.is_none() && offer.is_some_and(|it| it.receive_encrypted) {
+        CellLock::None
+    } else if offer.is_some_and(Offer::is_encrypted) {
+        CellLock::EncryptedOffer
+    } else if device.is_some_and(|it| it.untrusted) {
+        CellLock::UntrustedDevice
+    } else {
+        CellLock::None
+    }
+}
+
 /// The name for the window.
 fn shown(name: &str, instead: &str) -> String {
-    match display::line(name).trim() {
-        "" => display::line(instead),
+    match display::name(name).as_str() {
+        "" => display::name(instead),
         name => name.to_owned(),
     }
 }
@@ -940,6 +1057,38 @@ mod tests {
         state.set_config(config(&["B"]));
         state.set_config(config(&["A", "B"]));
         assert_eq!(state.accepted, ["B"].map(Into::into).into());
+    }
+
+    #[test]
+    fn a_device_that_connects_before_it_is_known_is_online() {
+        let named = json!({"id": "OTHER12-X", "deviceName": "other"});
+        for accepted in [
+            event("DeviceConnected", named),
+            event("ClusterConfigReceived", json!({"device": "OTHER12-X"})),
+        ] {
+            let mut state = state();
+            let config = state.devices.remove("OTHER12-X");
+            state.apply(&accepted);
+            state.devices.insert("OTHER12-X".into(), config.unwrap());
+            // Syncthing counts the first bytes only some time later.
+            let load = |state: &mut AppState, connected: bool| {
+                let connection = json!({"OTHER12-X": {"connected": connected, "inBytesTotal": 0}});
+                state.set_connections(
+                    &serde_json::from_value(connection).unwrap(),
+                    &BTreeMap::new(),
+                );
+                state.devices["OTHER12-X"].connected
+            };
+            assert!(load(&mut state, true));
+            assert!(load(&mut state, true), "it stays so when it is loaded again");
+            assert!(!load(&mut state, false), "Syncthing says that it has gone");
+            // The next connection can be refused.
+            state.apply(&event("DeviceDisconnected", json!({"id": "OTHER12-X"})));
+            assert!(!load(&mut state, true));
+            state.apply(&accepted);
+            state.set_my_id("ME");
+            assert!(!load(&mut state, true), "from before a restart of Syncthing");
+        }
     }
 
     /// What Syncthing reports while the other device has not accepted this one.

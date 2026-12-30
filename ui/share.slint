@@ -1,0 +1,328 @@
+import { CellData, CellLock, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow } from "types.slint";
+import { Data } from "data.slint";
+import { Icons, Input, Theme } from "theme.slint";
+import { Strings } from "strings.slint";
+import { Btn, Check, Field, Icon, Label, Note, Paragraph, Pressable } from "controls.slint";
+
+component ModeOption inherits Pressable {
+    in property <FolderMode> mode;
+    in property <bool> current;
+    label: Strings.mode(root.mode);
+    accessible-role: radio-button;
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    height: 36px;
+    border-radius: 6px;
+    background: root.has-hover || (root.has-focus && Input.keyboard) ? Theme.hover : transparent;
+    HorizontalLayout {
+        padding-left: 11px;
+        padding-right: 11px;
+        Label {
+            text: root.label;
+            horizontal-stretch: 1;
+            color: root.current ? Theme.blue : Theme.ink;
+        }
+        if root.current: VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 15px;
+                source: Icons.check;
+                colorize: Theme.blue;
+            }
+        }
+    }
+}
+
+// Shows the mode and opens the list of all below. The combo box of the standard widgets would choose
+// each mode that the arrows pass, and here a choice changes the folder at once.
+export component ModeBox inherits VerticalLayout {
+    in property <FolderMode> mode;
+    in property <bool> enabled <=> box.enabled;
+    private property <bool> open;
+    callback chosen(FolderMode);
+
+    function choose(mode: FolderMode) {
+        root.open = false;
+        box.take-focus();
+        if mode != root.mode {
+            root.chosen(mode);
+        }
+    }
+
+    FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && root.open {
+                root.open = false;
+                box.take-focus();
+                return accept;
+            }
+            return reject;
+        }
+        VerticalLayout {
+            spacing: 3px;
+            box := Pressable {
+                label: @tr("Mode on this computer");
+                accessible-role: combobox;
+                accessible-value: Strings.mode(root.mode);
+                accessible-expandable: true;
+                accessible-expanded: root.open;
+                accessible-action-expand => { self.clicked(); }
+                height: 36px;
+                border-radius: 5px;
+                border-width: 1px;
+                border-color: self.has-focus && Input.keyboard ? Theme.blue : Theme.edge;
+                background: self.has-hover ? Theme.hover : Theme.base;
+                opacity: self.enabled ? 1 : 0.5;
+                clicked => { root.open = !root.open; }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 8px;
+                    Label {
+                        text: Strings.mode(root.mode);
+                        horizontal-stretch: 1;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Icon {
+                            size: 15px;
+                            source: Icons.down;
+                            colorize: Theme.sub;
+                        }
+                    }
+                }
+            }
+            if root.open: Rectangle {
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 3px;
+                    for mode in [FolderMode.send-receive, FolderMode.send-only, FolderMode.receive-only]: ModeOption {
+                        mode: mode;
+                        current: mode == root.mode;
+                        enabled: root.enabled;
+                        clicked => { root.choose(mode); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component PathField inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 9px;
+    public function take-focus() {
+        field.take-focus();
+    }
+
+    field := Field {
+        horizontal-stretch: 1;
+        label: root.label;
+        unlimited: true;
+        text <=> Data.new-folder-path;
+        read-only: Data.changing;
+        accepted => { Data.save-folder(); }
+    }
+    VerticalLayout {
+        alignment: end;
+        Btn {
+            text: @tr("Choose…");
+            label: @tr("Choose directory…");
+            enabled: !Data.picking && !Data.changing;
+            clicked => { Data.pick-folder(); }
+        }
+    }
+}
+
+component ModeField inherits VerticalLayout {
+    spacing: 5px;
+    Label { text: @tr("Mode on this computer"); }
+    ModeBox {
+        mode: Data.new-folder-mode;
+        enabled: !Data.changing;
+        chosen(mode) => { Data.new-folder-mode = mode; }
+    }
+}
+
+export component AddFolderBody inherits VerticalLayout {
+    spacing: 10px;
+    PathField {
+        label: @tr("Path on this computer");
+        init => { self.take-focus(); }
+    }
+    Field {
+        label: @tr("Name of the folder");
+        placeholder: @tr("The name of the directory");
+        text <=> Data.new-folder-name;
+        read-only: Data.changing;
+        accepted => { Data.save-folder(); }
+    }
+    ModeField { }
+    Note { text: @tr("Next, choose the devices to share it with."); }
+}
+
+export component OfferBody inherits VerticalLayout {
+    private property <bool> is-new: Data.offer-lock == CellLock.none && Data.offer-here == "";
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 26px;
+                source: Icons.folder;
+                colorize: Theme.blue;
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: Data.peer.label;
+                color: Theme.ink;
+                font-size: 16px;
+                font-weight: 700;
+                wrap: word-wrap;
+                overflow: elide;
+                // Three lines
+                height: min(self.preferred-height, 60px);
+            }
+            Text {
+                text: (Data.peer.declined ? @tr("Declined before") + " · " : "")
+                    + @tr("From {0}, {1}", Data.peer.name, Data.peer.short-id);
+                color: Theme.sub;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+    }
+    if Data.offer-lock != CellLock.none: Note { text: Strings.lock(Data.offer-lock); }
+    if Data.offer-lock == CellLock.none && Data.offer-here != "": Note {
+        text: @tr("You already have this folder at {0}. When you accept, it is shared with {1}, and the files of both devices are put together.", Data.offer-here, Data.peer.name);
+    }
+    if root.is-new: PathField {
+        label: @tr("Where to save it");
+        init => { self.take-focus(); }
+    }
+    if root.is-new && !Data.offer-encrypted: ModeField { }
+    // The text about declining takes its place, so that the dialog fits into the smallest window.
+    if root.is-new && !Data.offer-encrypted && (!Data.decline-forever || Data.peer.declined): Note {
+        text: @tr("Both devices have to be online at the same time. Only you choose the path and the mode.");
+    }
+    if root.is-new && Data.offer-encrypted: Note {
+        text: @tr("The device encrypts this folder. It is only stored here and cannot be read. The transfer begins when the devices connect the next time.");
+    }
+    if Data.peer.declined && Data.offer-lock == CellLock.none: Paragraph {
+        text: @tr("Syncthing does not keep whether a declined folder is encrypted. If it is, accept it in Syncthing.");
+        font-size: 12.5px;
+    }
+    if Data.decline-forever && !Data.peer.declined: Paragraph {
+        text: @tr("The folder goes to the declined ones in the inbox. You can accept it from there later.");
+        accessible-live-region: polite;
+    }
+}
+
+export component QuestionBody inherits VerticalLayout {
+    in property <FolderRow> folder: Data.folders[Data.subject];
+    private property <DialogKind> kind: Data.dialog;
+    spacing: 10px;
+    Text {
+        text: root.kind == DialogKind.stop-share ? @tr("“{0}” will no longer be synced between this computer and {1}.", root.folder.label, Data.peer.name)
+            : root.kind == DialogKind.revoke-offer ? @tr("The folder “{0}” is offered to {1}.", root.folder.label, Data.peer.name)
+            : root.kind == DialogKind.remove-folder ? @tr("“{}” will no longer be synced on this computer.", root.folder.label)
+            : root.kind == DialogKind.resume-folder ? @tr("“{}” is paused. Resume syncing it?", root.folder.label)
+            : @tr("There are files in {} already.", Data.new-folder-path);
+        color: Theme.ink;
+        wrap: word-wrap;
+    }
+    Paragraph {
+        text: root.kind == DialogKind.stop-share ? @tr("The files that were received stay on both devices.")
+            : root.kind == DialogKind.revoke-offer && Data.peer.online ? @tr("Its owner chooses there where to save it.")
+            : root.kind == DialogKind.revoke-offer ? @tr("The offer appears there when both devices are online.")
+            : root.kind == DialogKind.remove-folder ? @tr("The files stay in {}. The other devices keep theirs. If one of them goes on sharing the folder, its offer appears in the inbox.", root.folder.path)
+            : root.kind == DialogKind.resume-folder ? @tr("The changes that were made on all devices during the pause are synced.")
+            : @tr("Everything in this directory becomes a part of the folder and is synced with the devices that share it.");
+    }
+    if root.kind == DialogKind.stop-share && Data.share-introduced-by != "": Paragraph {
+        text: @tr("{} has added this share and can add it again.", Data.share-introduced-by);
+    }
+    if root.kind == DialogKind.stop-share: HorizontalLayout {
+        alignment: start;
+        Check {
+            text: @tr("Do not show further offers of this folder");
+            checked: Data.decline-forever;
+            enabled: !Data.changing;
+            clicked => { Data.decline-forever = !Data.decline-forever; }
+        }
+    }
+}
+
+export component QuestionButtons inherits HorizontalLayout {
+    private property <DialogKind> kind: Data.dialog;
+    spacing: 12px;
+    Btn {
+        text: root.kind == DialogKind.use-directory || root.kind == DialogKind.revoke-offer ? @tr("Back") : @tr("Cancel");
+        clicked => { Data.go-back(); }
+        init => { self.take-focus(); }
+    }
+    Btn {
+        text: root.kind == DialogKind.stop-share ? @tr("Stop sharing")
+            : root.kind == DialogKind.revoke-offer ? @tr("Revoke")
+            : root.kind == DialogKind.remove-folder ? @tr("Remove from this computer")
+            : root.kind == DialogKind.resume-folder ? @tr("Resume") : @tr("Use this directory");
+        primary: true;
+        danger: root.kind == DialogKind.remove-folder;
+        enabled: !Data.changing && Data.connection == ConnState.connected;
+        clicked => { Data.confirm(); }
+    }
+}
+
+// The buttons of the dialogs in which a new folder gets its place.
+export component FolderButtons inherits HorizontalLayout {
+    private property <bool> ready: !Data.changing && Data.connection == ConnState.connected;
+    private property <bool> asks: Data.dialog == DialogKind.offer && !Data.peer.declined;
+    private property <bool> can-accept: Data.dialog == DialogKind.add-folder || Data.offer-lock == CellLock.none;
+    spacing: 12px;
+    if root.asks: VerticalLayout {
+        alignment: center;
+        Check {
+            text: @tr("Decline permanently");
+            checked: Data.decline-forever;
+            enabled: root.ready;
+            clicked => { Data.decline-forever = !Data.decline-forever; }
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    if root.asks: Btn {
+        text: @tr("Decline");
+        enabled: root.ready;
+        clicked => { Data.decline-offer(); }
+    }
+    if !root.asks: Btn {
+        text: Data.dialog == DialogKind.offer ? @tr("Back") : @tr("Cancel");
+        clicked => { Data.go-back(); }
+        init => {
+            // The warning is read first.
+            if Data.dialog == DialogKind.offer && Data.offer-here != "" {
+                self.take-focus();
+            }
+        }
+    }
+    if root.can-accept: Btn {
+        text: Data.dialog == DialogKind.offer ? @tr("Accept folder") : @tr("Add folder");
+        primary: true;
+        enabled: root.ready && !Data.picking
+            && (Data.new-folder-path != "" || (Data.dialog == DialogKind.offer && Data.offer-here != ""));
+        clicked => { Data.save-folder(); }
+        init => {
+            // Without a path there is nothing to type.
+            if root.asks && Data.offer-here != "" {
+                self.take-focus();
+            }
+        }
+    }
+}

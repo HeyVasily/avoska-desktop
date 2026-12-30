@@ -1,17 +1,24 @@
 import { ListView } from "std-widgets.slint";
-import { CellData, CellState, DeviceRow, FolderMode, FolderRow, RowState } from "types.slint";
+import { CellData, CellLock, CellState, DeviceRow, FolderMode, FolderRow, RowState } from "types.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
 import { DeviceIcon, FocusFrame, Icon, Label, Line } from "controls.slint";
 
-// Shows the state and cannot be changed, so an empty one does not look like a checkbox.
+// One that cannot be changed and is empty does not look like a checkbox.
 export component CellMark inherits Rectangle {
     in property <CellData> data;
+    in property <bool> hovered;
     private property <bool> filled: root.data.state == CellState.shared;
     private property <bool> open: root.data.state == CellState.waiting || root.data.state == CellState.waiting-offline
         || root.data.state == CellState.paused-there;
     width: 22px;
     height: 22px;
+    if root.hovered && root.data.lock == CellLock.none: Rectangle {
+        width: 30px;
+        height: 30px;
+        border-radius: 10px;
+        background: Theme.faint;
+    }
     if root.filled || root.open: Rectangle {
         border-radius: 6px;
         border-width: root.open ? 1px : 0px;
@@ -24,15 +31,21 @@ export component CellMark inherits Rectangle {
             colorize: root.filled ? white : Theme.blue;
         }
     }
-    if !root.filled && !root.open: Rectangle {
+    if !root.filled && !root.open && root.data.lock == CellLock.none: Rectangle {
+        border-radius: 6px;
+        border-width: 1.5px;
+        border-color: root.hovered ? Theme.blue : Theme.mark;
+        background: Theme.base;
+    }
+    if !root.filled && !root.open && root.data.lock != CellLock.none: Rectangle {
         width: 9px;
         height: 2px;
         border-radius: 1px;
         background: Theme.edge;
     }
     if root.data.state == CellState.offered: Rectangle {
-        x: 16px;
-        y: 0;
+        x: 17px;
+        y: -3px;
         width: 8px;
         height: 8px;
         border-radius: 4px;
@@ -159,17 +172,22 @@ component Cell inherits Rectangle {
     in property <DeviceRow> device;
     in property <int> index;
     in property <bool> current;
+    in property <bool> hovered;
+    callback toggled();
     private property <bool> partly: root.data.state == CellState.shared && !root.data.dim && root.data.percent < 100;
     accessible-role: checkbox;
     accessible-label: @tr("{0}, {1}", root.folder.label, root.device.name);
-    accessible-description: Strings.cell(root.data, root.device);
+    accessible-description: Strings.cell(root.data, root.device)
+        + (root.data.lock == CellLock.none ? "" : ". " + Strings.lock(root.data.lock));
     accessible-checkable: true;
     accessible-checked: root.data.state != CellState.off && root.data.state != CellState.offered;
-    accessible-read-only: true;
+    accessible-read-only: root.data.lock != CellLock.none;
+    accessible-action-default => { root.toggled(); }
     accessible-item-index: root.index;
     mark := CellMark {
         y: (parent.height - self.height) / 2 - (root.partly ? 7px : 0px);
         data: root.data;
+        hovered: root.hovered;
     }
     if root.partly: Label {
         y: mark.y + mark.height + 1px;
@@ -222,6 +240,8 @@ export component Matrix inherits Rectangle {
     private property <int> column-now;
     callback open-folder(int);
     callback open-device(int);
+    // The folder and the device
+    callback toggle-share(int, int);
     callback moved(int, int);
 
     private property <length> row-height: Theme.compact ? 50px : 59px;
@@ -299,8 +319,10 @@ export component Matrix inherits Rectangle {
             } else if event.text == Key.Return || event.text == Key.Space {
                 if root.at-row == 0 {
                     root.open-device(root.at-column - 1);
-                } else {
+                } else if root.at-column == 0 {
                     root.open-folder(root.at-row - 1);
+                } else {
+                    root.toggle-share(root.at-row - 1, root.at-column - 1);
                 }
             } else {
                 return reject;
@@ -357,10 +379,16 @@ export component Matrix inherits Rectangle {
                 height: root.row-height;
                 background: touch.has-hover ? Theme.soft : transparent;
                 touch := TouchArea {
+                    // The column of the mouse: 0 has the folder, and there can be room behind the last one.
+                    property <int> column: self.mouse-x < root.fixed || root.count == 0 ? 0
+                        : min(root.count, 1 + floor((self.mouse-x - root.fixed + root.shift) / root.device-width));
                     clicked => {
-                        root.point-to(index + 1, self.mouse-x < root.fixed ? 0
-                            : 1 + floor((self.mouse-x - root.fixed + root.shift) / root.device-width));
-                        root.open-folder(index);
+                        root.point-to(index + 1, self.column);
+                        if self.column == 0 {
+                            root.open-folder(index);
+                        } else {
+                            root.toggle-share(index, self.column - 1);
+                        }
                     }
                     scroll-event(event) => {
                         if event.delta-x != 0px && root.hidden > 0px {
@@ -376,7 +404,7 @@ export component Matrix inherits Rectangle {
                     folder: folder;
                     index: (index + 1) * (root.count + 1);
                     current: scope.has-focus && root.at-row == index + 1 && root.at-column == 0;
-                    hovered: touch.has-hover;
+                    hovered: touch.has-hover && touch.column == 0;
                     opened => {
                         root.go-to(index + 1, 0);
                         root.open-folder(index);
@@ -401,6 +429,11 @@ export component Matrix inherits Rectangle {
                         device: root.devices[at];
                         index: (index + 1) * (root.count + 1) + at + 1;
                         current: scope.has-focus && root.at-row == index + 1 && root.at-column == at + 1;
+                        hovered: touch.has-hover && touch.column == at + 1;
+                        toggled => {
+                            root.go-to(index + 1, at + 1);
+                            root.toggle-share(index, at);
+                        }
                     }
                 }
                 if index < root.folders.length - 1: Line {

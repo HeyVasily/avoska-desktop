@@ -44,7 +44,7 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 }
 
 /// As much of a name as can be stored without shortening it.
-fn limited(text: &str) -> String {
+pub fn limited(text: &str) -> String {
     text.chars().take(display::LIMIT).collect()
 }
 
@@ -79,11 +79,19 @@ impl Ui {
         self.names.replace((name, owner));
     }
 
-    fn go_back(&self) {
-        let Some(Dialog { kind, subject, .. }) = self.dialog.borrow().clone() else { return };
+    pub fn go_back(&self) {
+        let Some(dialog) = self.dialog.borrow().clone() else { return };
+        let Dialog { kind, subject, .. } = &dialog;
         match kind {
+            DialogKind::Offer
+            | DialogKind::UseDirectory
+            | DialogKind::StopShare
+            | DialogKind::RevokeOffer
+            | DialogKind::RemoveFolder
+            | DialogKind::ResumeFolder => self.leave_question(&dialog),
+            DialogKind::AddFolder => self.close_dialog(),
             DialogKind::Request => self.show_dialog(DialogKind::Inbox, "", -1),
-            DialogKind::RemoveDevice | DialogKind::EditDevice => self.open_device(&subject),
+            DialogKind::RemoveDevice | DialogKind::EditDevice => self.open_device(subject),
             _ if self.data().get_entered_id().is_empty() => {
                 self.show_dialog(DialogKind::ConnectNear, "", -1)
             }
@@ -92,7 +100,7 @@ impl Ui {
     }
 
     /// Opens the dialog of a device in the list.
-    fn open_device(&self, id: &str) {
+    pub fn open_device(&self, id: &str) {
         match self.rows.device(id) {
             Some(row) => self.show_dialog(DialogKind::Device, id, row as i32),
             None => self.close_dialog(),
@@ -173,11 +181,11 @@ impl Ui {
             _ => return,
         };
         let is_connected = self.shared.state().conn == ConnState::Connected;
-        if !is_connected || self.changing.borrow().is_some() {
+        let data = self.data();
+        if !is_connected || data.get_changing() {
             return;
         }
         self.changing.replace(Some(device.id.clone()));
-        let data = self.data();
         data.set_changing(true);
         data.set_message("".into());
         self.send(Command::ChangeDevice { device, change });

@@ -61,6 +61,11 @@ pub enum Notice {
         id: String,
         request: Request,
     },
+    /// The same for a folder. Both names are for the window.
+    Offered {
+        device: String,
+        folder: String,
+    },
     Unreachable(Problem),
     /// The file of the application cannot be saved.
     NotSaved(Problem),
@@ -285,6 +290,11 @@ impl Watcher {
         for (id, request) in new {
             statelog::log("asked", || json!({ "device": id }));
             (self.notify)(Notice::Asked { id, request });
+        }
+        let new = self.shared.state().new_offers();
+        for (device, folder) in new {
+            statelog::log("offered", || json!({}));
+            (self.notify)(Notice::Offered { device, folder });
         }
         Ok(())
     }
