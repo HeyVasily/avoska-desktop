@@ -1,6 +1,6 @@
 //! Which dialog is open and what it is about.
 
-use super::{Ui, with};
+use super::{Ui, joined, with};
 use crate::changes::Conflict;
 use crate::edit::NewFolder;
 use crate::gen_ui::{AppWindow, Data, DialogKind, FolderMode};
@@ -27,6 +27,8 @@ pub struct Dialog {
     pub device: String,
     pub offer: Option<OfferRef>,
     pub conflict: Option<Conflict>,
+    /// The other conflicts of the folder that the dialog has counted.
+    pub others: Vec<Conflict>,
     /// What was asked for, until the user has said whether files in the directory are fine.
     pub new: Option<NewFolder>,
     /// Where a question was opened.
@@ -87,12 +89,12 @@ impl Ui {
             data.set_new_folder_name("".into());
             data.set_new_folder_mode(FolderMode::SendReceive);
         }
-        if kind == DialogKind::Settings {
-            self.fill_settings();
-        }
         let subject = subject.into();
         // Only the questions of the folder dialog look at it.
         self.present(Dialog { kind, subject, back: DialogKind::Folder, ..Default::default() }, row);
+        if kind == DialogKind::Settings {
+            self.fill_settings();
+        }
     }
 
     /// Whether the open dialog has this number.
@@ -144,7 +146,7 @@ impl Ui {
         self.window.invoke_hide_dialog();
         self.close_files();
         let data = self.data();
-        data.set_message("".into());
+        data.set_message(self.late.take());
         data.set_dialog(DialogKind::None);
         data.set_subject(-1);
         data.set_entered_id("".into());
@@ -163,8 +165,7 @@ impl Ui {
                 dialog.syncthing = own_id;
             }
         } else if syncthing != own_id {
-            self.close_dialog();
-            return self.show_problem(&Msg::AnotherSyncthing.into());
+            return self.close_with(Msg::AnotherSyncthing);
         }
         let (row, gone) = if is_about_a_folder(kind) {
             let row = self.rows.folder(&subject);
@@ -204,9 +205,10 @@ impl Ui {
         }
     }
 
-    fn close_with(&self, what: Msg) {
+    pub fn close_with(&self, what: Msg) {
         self.close_dialog();
-        self.show_problem(&what.into());
+        let data = self.data();
+        data.set_message(joined(&data.get_message(), &self.text(&what.into())));
     }
 
     /// Lets the user choose the directory for the folder of the dialog.

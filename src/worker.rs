@@ -2,6 +2,7 @@
 //! for the files, where a request can take long, and one for all the rest. Each has its own type of
 //! commands, so that all changes of the configuration wait for each other.
 
+use crate::autostart::Login;
 use crate::changes::{Conflict, original};
 use crate::client::{Client, Session};
 use crate::edit::{Answer, DeviceChange, FolderChange, LimitChange, NewFolder};
@@ -96,7 +97,7 @@ pub enum Command {
         device: DeviceRef,
         change: DeviceChange,
     },
-    /// Reads both versions of the file.
+    /// Reads both versions of the file. A copy that is not there any more is no conflict.
     ReadConflict {
         copy: Conflict,
     },
@@ -111,7 +112,10 @@ pub enum Command {
     },
     /// Corrects the entry for the start at login, if there is one.
     UpdateAutostart,
-    ReadSettings,
+    ReadSettings {
+        /// The number of the dialog that asks.
+        dialog: u64,
+    },
     ChangeSettings {
         /// The own ID of the Syncthing whose limits were shown.
         syncthing: String,
@@ -203,9 +207,17 @@ pub enum Reply {
         items: Vec<ItemFailure>,
     },
     FolderChecked(Result<(), Problem>),
-    Settings(Settings),
-    /// The problem of the first change that could not be made.
-    SettingsChanged(Settings, Option<Problem>),
+    Settings {
+        /// Zero when no dialog has asked.
+        dialog: u64,
+        settings: Settings,
+    },
+    SettingsChanged {
+        settings: Settings,
+        /// What was changed before the problem, or all.
+        saved: SettingsChange,
+        problem: Option<Problem>,
+    },
 }
 
 /// The saved selection of a folder.
@@ -261,12 +273,7 @@ pub fn run_files(shared: Arc<Shared>, commands: Receiver<FileCommand>, reply: im
     }
 }
 
-pub fn run(
-    shared: Arc<Shared>,
-    app_name: &str,
-    commands: Receiver<Command>,
-    reply: impl Fn(Reply),
-) {
+pub fn run(shared: Arc<Shared>, login: &Login, commands: Receiver<Command>, reply: impl Fn(Reply)) {
     for command in commands {
         match command {
             Command::Pause => {
@@ -312,10 +319,14 @@ pub fn run(
             }
             Command::ReadConflict { copy } => {
                 let versions = session(&shared).and_then(|it| versions(&it, &copy));
+                if versions.as_ref().is_ok_and(|it| it.copy.is_none()) {
+                    // The history of Syncthing is short, so the deletion can be missing in it.
+                    shared.state().history.conflicts.remove(&copy);
+                }
                 reply(Reply::Conflict { copy, versions });
             }
             Command::DismissConflicts(conflicts) => {
-                reply(Reply::ConflictsDismissed(edit::dismiss_conflicts(&shared, conflicts)));
+                reply(Reply::ConflictsDismissed(edit::dismiss_conflicts(&shared, &conflicts)));
             }
             Command::ReadFailures { folder } => {
                 let items = shared.client().and_then(|it| it.failures(&folder).ok());
@@ -326,42 +337,51 @@ pub fn run(
                 reply(Reply::FolderChecked(done));
             }
             Command::UpdateAutostart => {
-                if let Err(error) = shell::update_autostart(app_name) {
+                if let Err(error) = login.update() {
                     eprintln!("cannot update the entry for the start at login: {error}");
                 }
-                reply(Reply::Settings(settings(&shared, app_name)));
+                reply(Reply::Settings { dialog: 0, settings: settings(&shared, login) });
             }
-            Command::ReadSettings => reply(Reply::Settings(settings(&shared, app_name))),
+            Command::ReadSettings { dialog } => {
+                reply(Reply::Settings { dialog, settings: settings(&shared, login) });
+            }
             Command::ChangeSettings { syncthing, change } => {
-                let problem = change_settings(&shared, app_name, &syncthing, &change).err();
-                reply(Reply::SettingsChanged(settings(&shared, app_name), problem));
+                let mut saved = SettingsChange::default();
+                let done = change_settings(&shared, login, &syncthing, &change, &mut saved);
+                let settings = settings(&shared, login);
+                reply(Reply::SettingsChanged { settings, saved, problem: done.err() });
             }
             Command::Notify { title, text } => shell::notify(title, text),
         }
     }
 }
 
-fn settings(shared: &Shared, app_name: &str) -> Settings {
+fn settings(shared: &Shared, login: &Login) -> Settings {
     Settings {
-        autostart: system(shell::autostart(app_name)),
+        autostart: login.is_on().map_err(system),
         limits: shared.client().and_then(|it| it.limits().ok()),
     }
 }
 
+/// Stops at the first problem. What needs the network comes first, as it is the most likely to fail.
 fn change_settings(
     shared: &Shared,
-    app_name: &str,
+    login: &Login,
     syncthing: &str,
     change: &SettingsChange,
+    saved: &mut SettingsChange,
 ) -> Result<(), Problem> {
-    if let Some(on) = change.autostart {
-        system(shell::set_autostart(app_name, on))?;
+    if change.limits != LimitChange::default() {
+        edit::set_limits(&session(shared)?, syncthing, &change.limits)?;
+        saved.limits = change.limits.clone();
     }
     if let Some(on) = change.notifications {
         edit::set_notifications(shared, on)?;
+        saved.notifications = Some(on);
     }
-    if change.limits != LimitChange::default() {
-        edit::set_limits(&session(shared)?, syncthing, &change.limits)?;
+    if let Some(on) = change.autostart {
+        login.switch(on).map_err(system)?;
+        saved.autostart = Some(on);
     }
     Ok(())
 }
@@ -396,8 +416,8 @@ fn changed(
     done.map(|problem| problem.or(not_loaded))
 }
 
-fn system<T>(done: Result<T, String>) -> Result<T, Problem> {
-    done.map_err(|error| Problem::new(Msg::System, error))
+fn system(error: std::io::Error) -> Problem {
+    Problem::new(Msg::System, error)
 }
 
 /// Changes the configuration and loads it again, so that the reply finds the change in the state.

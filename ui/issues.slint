@@ -138,10 +138,10 @@ export component ConflictBody inherits VerticalLayout {
     Note {
         text: @tr("These are ordinary files. Compare them and move the changes that you need by hand. You can hide this message; both versions stay.");
     }
-    if root.folder.conflicts > 1: HorizontalLayout {
+    if Data.other-conflicts > 0: HorizontalLayout {
         alignment: start;
         Check {
-            text: @tr("Hide the other {n} conflict of this folder too" | "Hide the other {n} conflicts of this folder too" % (root.folder.conflicts - 1));
+            text: @tr("Hide the other {n} conflict of this folder too" | "Hide the other {n} conflicts of this folder too" % Data.other-conflicts);
             checked: Data.hide-all-conflicts;
             enabled: !Data.changing;
             clicked => { Data.hide-all-conflicts = !Data.hide-all-conflicts; }

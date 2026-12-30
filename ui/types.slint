@@ -147,6 +147,7 @@ export enum Msg {
     done-not-loaded,
     still-failing,
     not-this-folder,
+    copy-gone,
     not-a-limit,
     local-file,
     system,
@@ -237,7 +238,6 @@ export struct FolderRow {
     // Its directory or the marker in it is not there.
     missing: bool,
     // How many conflict copies there are to show.
-    conflicts: int,
     size: Size,
     files: int,
     paused: bool,

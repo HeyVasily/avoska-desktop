@@ -2,7 +2,7 @@
 //! conflicts the user has hidden and whether there are notifications.
 //! All other settings are Syncthing's.
 
-use crate::changes::Conflict;
+use crate::changes::Dismissed;
 use crate::problem::{Msg, Problem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ struct Data {
     owners: Owners,
     notifications: bool,
     /// The conflicts that are not shown any more, the last hidden one at the end.
-    dismissed_conflicts: Vec<Conflict>,
+    dismissed_conflicts: Vec<Dismissed>,
 }
 
 impl Default for Data {
@@ -108,25 +108,14 @@ impl Local {
         self.store(Data { notifications, ..self.data.clone() })
     }
 
-    pub fn dismissed(&self) -> &[Conflict] {
+    pub fn dismissed(&self) -> &[Dismissed] {
         &self.data.dismissed_conflicts
     }
 
-    /// Remembers that these are hidden. The oldest ones go when there are too many.
-    pub fn dismiss(&mut self, conflicts: Vec<Conflict>) -> Result<(), Problem> {
-        let mut data = self.data.clone();
-        let all = &mut data.dismissed_conflicts;
-        all.retain(|it| !conflicts.contains(it));
-        all.extend(conflicts);
-        all.drain(..all.len().saturating_sub(MOST_CONFLICTS));
-        self.store(data)
-    }
-
-    /// The files are gone, so there is nothing to hide.
-    pub fn forget_conflicts(&mut self, gone: &[Conflict]) -> Result<(), Problem> {
-        let mut data = self.data.clone();
-        data.dismissed_conflicts.retain(|it| !gone.contains(it));
-        self.store(data)
+    /// The oldest ones go when there are too many.
+    pub fn set_dismissed(&mut self, mut dismissed: Vec<Dismissed>) -> Result<(), Problem> {
+        dismissed.drain(..dismissed.len().saturating_sub(MOST_CONFLICTS));
+        self.store(Data { dismissed_conflicts: dismissed, ..self.data.clone() })
     }
 
     fn store(&mut self, data: Data) -> Result<(), Problem> {
@@ -192,6 +181,7 @@ fn write(path: &Path, data: &Data) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::changes::Conflict;
 
     fn paused(all: &[(&str, &[&str])]) -> Paused {
         let set = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
@@ -244,22 +234,21 @@ mod tests {
     fn hidden_conflicts_and_notifications_are_remembered() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
-        let copy = |it: usize| Conflict { folder: "f".into(), path: it.to_string() };
+        let copy = |it: usize| Dismissed {
+            copy: Conflict { folder: "f".into(), path: it.to_string() },
+            seen: "2026".into(),
+        };
         // A file from before there was any of it.
         std::fs::write(&path, r#"{"version": 1, "owners": {"A": "Mark"}}"#).unwrap();
         let mut local = Local::load(Some(path.clone()));
         assert!(local.notifications() && local.dismissed().is_empty());
         local.set_notifications(false).unwrap();
-        local.dismiss((0..MOST_CONFLICTS).map(copy).collect()).unwrap();
-        local.dismiss(vec![copy(5), copy(MOST_CONFLICTS)]).unwrap();
-        let mut local = Local::load(Some(path.clone()));
+        local.set_dismissed((0..=MOST_CONFLICTS).map(copy).collect()).unwrap();
+        let local = Local::load(Some(path.clone()));
         assert!(!local.notifications() && local.owners().contains_key("A"));
         let hidden = local.dismissed();
         assert_eq!(hidden.len(), MOST_CONFLICTS);
         assert_eq!((&hidden[0], &hidden[999]), (&copy(1), &copy(1000)));
-        assert!(hidden.contains(&copy(5)));
-        local.forget_conflicts(&[copy(1), copy(7)]).unwrap();
-        assert_eq!(Local::load(Some(path)).dismissed().len(), MOST_CONFLICTS - 2);
     }
 
     #[test]

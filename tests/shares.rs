@@ -449,8 +449,7 @@ fn an_encrypted_offer_becomes_an_encrypted_folder_or_nothing() {
 
 #[test]
 fn a_folder_moves_only_to_its_own_files() {
-    let one = Syncthing::start();
-    let session = one.session();
+    let mut one = Syncthing::start();
     one.write("a.txt", "text");
     one.add_folder(&[]);
     let other = one.dir.path().join("other");
@@ -458,7 +457,12 @@ fn a_folder_moves_only_to_its_own_files() {
     wait_for("the marker of the other folder", || other.join(".stfolder").exists());
     let (it, before) = (one.folder_ref("f"), config(&one));
     let moved = one.dir.path().join("moved");
+    // A second after a scan Syncthing looks into the directory again, also without a watcher, and
+    // Windows does not rename one that is open.
+    one.stop();
     std::fs::rename(one.folder_path(), &moved).unwrap();
+    one.run();
+    let session = one.session();
     let to = |path: &Path| FolderChange::Move { to: path.to_str().unwrap().into() };
 
     // The answer of Syncthing says what is wrong as soon as it has looked.
@@ -479,6 +483,10 @@ fn a_folder_moves_only_to_its_own_files() {
     let text = foreign.join(".stfolder/syncthing-folder-1a2b3c.txt");
     std::fs::write(text, "# This directory is a marker.\n\nfolderID: g\n").unwrap();
     assert_eq!(change(&session, &it, to(&foreign)), Err(Msg::NotThisFolder));
+    // One of an older Syncthing, or of a folder that nobody knows any more.
+    let nameless = one.dir.path().join("nameless");
+    std::fs::create_dir_all(nameless.join(".stfolder")).unwrap();
+    assert_eq!(change(&session, &it, to(&nameless)), Err(Msg::NotThisFolder));
     assert_eq!(config(&one), before);
 
     assert_eq!(change(&session, &it, to(&moved)), Ok(()));

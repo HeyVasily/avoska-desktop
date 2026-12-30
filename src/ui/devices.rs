@@ -205,10 +205,11 @@ impl Ui {
             DeviceChange::Remove => "remove",
         };
         statelog::log("device", || json!({ "action": action, "ok": done.is_ok() }));
+        let has_asked = self.is_answered(id, change);
         if done.is_ok() {
             // Still in this state, so that the dialog does not take the change for one from outside.
             self.changed(None);
-            if self.is_answered(id, change) {
+            if has_asked {
                 self.data().set_entered_id("".into());
                 match change {
                     DeviceChange::Add { .. } | DeviceChange::Edit { .. } => self.open_device(id),
@@ -220,8 +221,14 @@ impl Ui {
         self.data().set_changing(false);
         match done {
             Ok(None) => {}
-            Ok(Some(problem)) => self.show_problem(&problem),
-            Err(problem) => self.changed(Some(problem)),
+            Ok(Some(problem)) | Err(problem) => {
+                self.changed(None);
+                if has_asked {
+                    self.show_problem(&problem);
+                } else {
+                    self.show_later(&problem);
+                }
+            }
         }
     }
 

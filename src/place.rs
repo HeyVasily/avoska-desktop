@@ -1,7 +1,8 @@
 //! Where a folder goes on this computer.
 
 use crate::display;
-use std::io;
+use std::fs::{DirEntry, File};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 /// What Syncthing keeps in a folder for itself and never syncs.
@@ -71,17 +72,26 @@ pub fn has_files(directory: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Whether the directory has the marker of the folder with this ID. The usual marker is a directory
-/// with a text that names the folder; older ones, and those with another name, say nothing.
+/// Whether the marker in the directory names the folder with this ID. Syncthing keeps the name in a
+/// small text; markers of older versions have none.
 pub fn has_marker(directory: &Path, marker: &str, folder: &str) -> bool {
-    let marker = directory.join(marker);
-    let Ok(entries) = marker.read_dir() else { return marker.is_file() };
-    let texts = entries.flatten().filter_map(|it| std::fs::read_to_string(it.path()).ok());
-    let mut named = texts.flat_map(|text| {
-        let names = text.lines().filter_map(|it| it.strip_prefix("folderID: "));
-        names.map(|it| it == folder).collect::<Vec<_>>()
-    });
-    named.all(|is_this| is_this)
+    let Ok(entries) = directory.join(marker).read_dir() else { return false };
+    let mut names = entries.flatten().filter_map(|it| folder_in(&it)).peekable();
+    names.peek().is_some() && names.all(|it| it == folder)
+}
+
+/// The folder that the text of a marker names. Anybody can have put something else there.
+fn folder_in(entry: &DirEntry) -> Option<String> {
+    const LONGEST: u64 = 4096;
+    let name = entry.file_name().into_string().ok()?;
+    let is_text = name.starts_with("syncthing-folder-") && name.ends_with(".txt");
+    // The type of a link is not the one of its target.
+    if !is_text || !entry.file_type().is_ok_and(|it| it.is_file()) {
+        return None;
+    }
+    let mut text = String::new();
+    File::open(entry.path()).ok()?.take(LONGEST).read_to_string(&mut text).ok()?;
+    text.lines().find_map(|it| it.strip_prefix("folderID: ")).map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -89,17 +99,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_marker_can_belong_to_another_folder() {
+    fn only_a_marker_that_names_the_folder_counts() {
         let dir = tempfile::tempdir().unwrap();
         let has = |folder| has_marker(dir.path(), ".stfolder", folder);
         assert!(!has("a"));
         let marker = dir.path().join(".stfolder");
+        std::fs::write(&marker, "folderID: a\n").unwrap();
+        assert!(!has("a"), "a file");
+        std::fs::remove_file(&marker).unwrap();
         std::fs::create_dir(&marker).unwrap();
-        assert!(has("a") && has("b"), "made by an older Syncthing");
-        std::fs::write(marker.join("syncthing-folder-1.txt"), "# Text\n\nfolderID: a\n").unwrap();
+        assert!(!has("a"), "made by an older Syncthing");
+        let text = "# Text\n\nfolderID: a\n";
+        std::fs::write(marker.join("notes.txt"), text).unwrap();
+        let name = marker.join("syncthing-folder-1a2b3c.txt");
+        std::fs::write(&name, "x".repeat(5000) + text).unwrap();
+        assert!(!has("a"), "too long");
+        std::fs::remove_file(&name).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(marker.join("notes.txt"), &name).unwrap();
+            assert!(!has("a"), "a link");
+            std::fs::remove_file(&name).unwrap();
+            // Reading it would never end.
+            assert!(std::process::Command::new("mkfifo").arg(&name).status().unwrap().success());
+            assert!(!has("a"), "a pipe");
+            std::fs::remove_file(&name).unwrap();
+        }
+        std::fs::write(&name, text).unwrap();
         assert!(has("a") && !has("b"));
-        std::fs::write(dir.path().join("file"), "").unwrap();
-        assert!(has_marker(dir.path(), "file", "a"));
+        std::fs::write(marker.join("syncthing-folder-4d5e6f.txt"), "folderID: b\n").unwrap();
+        assert!(!has("a") && !has("b"), "two folders");
     }
 
     #[test]

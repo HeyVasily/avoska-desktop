@@ -214,6 +214,8 @@ impl Ui {
                 let has_issue = has_issue(&self.shared.state(), dialog);
                 if !has_issue {
                     self.close_dialog();
+                } else if dialog.kind == DialogKind::Conflict {
+                    self.count_conflicts();
                 }
             }
             _ => {}
@@ -409,10 +411,12 @@ impl Ui {
     /// Shows the outcome of what was asked for last. `next` is for the dialog that has asked: one that
     /// was opened since, even for the same folder, is another question and stays.
     pub fn answered(&self, done: Result<Option<Problem>, Problem>, next: impl FnOnce(&Self)) {
-        let has_asked = || {
-            let open = self.dialog.borrow().as_ref().map(|it| it.number);
-            open.is_some() && open == self.asked.get()
-        };
+        // None when it was asked in the table.
+        let asked = self.asked.get();
+        let is_open = || self.dialog.borrow().as_ref().map(|it| it.number) == asked;
+        let has_asked = || asked.is_some() && is_open();
+        // The problem can come after the change, when the dialog has made room for the next one.
+        let belongs_here = is_open();
         let problem = match done {
             Ok(after) => {
                 // Still asked for, so that the dialog does not take the change for one from outside.
@@ -438,8 +442,10 @@ impl Ui {
         };
         self.asked.take();
         self.data().set_changing(false);
-        if let Some(problem) = problem {
-            self.show_problem(&problem);
+        match problem {
+            Some(problem) if belongs_here => self.show_problem(&problem),
+            Some(problem) => self.show_later(&problem),
+            None => {}
         }
     }
 }

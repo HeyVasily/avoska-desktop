@@ -139,19 +139,23 @@ pub fn load_changes(
         events => events?,
     };
     let mut local = shared.local();
-    let gone = shared.state().add_changes(&events);
-    if gone.is_empty() {
-        return Ok(None);
-    }
-    let saved = local.forget_conflicts(&gone);
-    shared.state().set_dismissed(local.dismissed());
-    Ok(saved.err())
+    let dismissed = {
+        let mut state = shared.state();
+        let before = state.dismissed.len();
+        state.add_changes(&events);
+        if state.dismissed.len() == before {
+            return Ok(None);
+        }
+        state.dismissed.clone()
+    };
+    Ok(local.set_dismissed(dismissed).err())
 }
 
 /// The user does not want to see these conflicts any more. The files stay as they are.
-pub fn dismiss_conflicts(shared: &Shared, conflicts: Vec<Conflict>) -> Result<(), Problem> {
+pub fn dismiss_conflicts(shared: &Shared, conflicts: &[Conflict]) -> Result<(), Problem> {
     let mut local = shared.local();
-    local.dismiss(conflicts)?;
+    let dismissed = shared.state().with_dismissed(conflicts);
+    local.set_dismissed(dismissed)?;
     shared.state().set_dismissed(local.dismissed());
     Ok(())
 }

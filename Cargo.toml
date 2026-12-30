@@ -39,8 +39,10 @@ features = [
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-auto-launch = "0.6.1"
 notify-rust = "4.19"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.6"
 
 [build-dependencies]
 slint-build = "=1.19.1"

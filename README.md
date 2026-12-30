@@ -57,10 +57,13 @@ your folders itself: it talks to Syncthing over its local REST API. It only look
 folder has an ignore file that Syncthing did not report.
 
 The start at login is off until you switch it on. The application then starts in the tray, without a
-window, and waits for the tray and for Syncthing if they come later. The switch shows what the system
-has: an entry that was switched off there, for example in the Task Manager or in the settings of the
-desktop, stays off. On Linux the entry is a file in `~/.config/autostart`, on Windows a value in the
-registry under `Run`, on macOS a LaunchAgent.
+window, and waits for the tray and for Syncthing if they come later. The switch shows what the
+system has: an entry that was switched off there, for example in the Task Manager or in the settings
+of the desktop, stays off. After the program was moved, its next start corrects only the path in an
+entry that is on. `--syncthing-home` and `--instance` are kept in the entry. On Linux the entry is a
+file in `~/.config/autostart`, on Windows a value in the registry under `Run`, on macOS a
+LaunchAgent; there the switch shows whether the file of the agent is there, not what `launchctl
+disable` has set.
 
 Which devices were paused here, and whose they are if you have said so, is kept in `state.json` in
 the configuration directory of the user, such as `~/.config/avoska-desktop`, with the hidden

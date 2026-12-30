@@ -1267,8 +1267,12 @@ msgid "The limits do not apply in the local network."
 msgstr "В локальной сети ограничения не действуют."
 
 #: ui/strings.slint
-msgid "This directory has no marker of this folder, so nothing was changed. Choose the directory to which its files were moved."
-msgstr "В этом каталоге нет метки этой папки, поэтому ничего не изменено. Выберите каталог, куда перенесены её файлы."
+msgid "This directory cannot be recognised as this folder, so nothing was changed. If it is the right one, set the path in Syncthing itself."
+msgstr "Не удалось узнать в этом каталоге эту папку, поэтому ничего не изменено. Если каталог верный, укажите путь в самом Syncthing."
+
+#: ui/strings.slint
+msgid "The conflict copy is not there any more."
+msgstr "Конфликтной копии больше нет."
 
 #: ui/strings.slint
 msgid "Two versions"

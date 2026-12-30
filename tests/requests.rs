@@ -1,14 +1,18 @@
 //! What happens between two requests, against a pretended Syncthing that the tests can stop there.
 
+use avoska_desktop::autostart::Login;
+use avoska_desktop::changes::Conflict;
 use avoska_desktop::client::{ApiKey, Client, Endpoint, Session};
-use avoska_desktop::edit::{self, Answer, DeviceChange, FolderChange, NewFolder, Origin};
+use avoska_desktop::edit::{
+    self, Answer, DeviceChange, FolderChange, LimitChange, NewFolder, Origin,
+};
 use avoska_desktop::gen_ui::FolderMode;
 use avoska_desktop::local::Local;
 use avoska_desktop::problem::Msg;
 use avoska_desktop::selection::Rules;
 use avoska_desktop::state::{Offer, Shared};
 use avoska_desktop::worker::{
-    self, Command, DeviceRef, FileCommand, FolderRef, OfferRef, Reply, apply,
+    self, Command, DeviceRef, FileCommand, FolderRef, OfferRef, Reply, SettingsChange, apply,
 };
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -68,11 +72,17 @@ fn answer(
     let mut config = config.lock().unwrap();
     let done = hook(&target, &mut config);
     let shown = target.strip_prefix("GET /rest/config/devices/");
-    let is_unknown = shown.is_some_and(|id| {
-        config["devices"].as_array().unwrap().iter().all(|it| it["deviceID"] != id)
-    });
+    let is_file = target == "GET /rest/db/file";
+    let is_unknown = is_file
+        || shown.is_some_and(|id| {
+            config["devices"].as_array().unwrap().iter().all(|it| it["deviceID"] != id)
+        });
     let text = if !done {
         "refused".to_owned()
+    } else if is_file {
+        config["no file"].as_str().unwrap().to_owned()
+    } else if target == "GET /rest/config/options" {
+        json!({ "maxRecvKbps": 0, "maxSendKbps": 0, "limitBandwidthInLan": false }).to_string()
     } else if target == "GET /rest/cluster/pending/folders" && !config["offers"].is_null() {
         config["offers"].to_string()
     } else if target == "GET /rest/config/folders" {
@@ -267,7 +277,7 @@ fn change_device(
     let device = DeviceRef { syncthing: syncthing.into(), id: "NEW".into() };
     commands.send(Command::ChangeDevice { device, change }).unwrap();
     drop(commands);
-    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    worker::run(shared.clone(), &Login::default(), commands_rx, |it| replies.send(it).unwrap());
     let Reply::DeviceChanged { done, .. } = replies_rx.try_recv().unwrap() else {
         panic!("no answer")
     };
@@ -344,7 +354,7 @@ fn change_folder(fake: &Fake, change: FolderChange) -> (Result<Option<Msg>, Msg>
     let (replies, replies_rx) = mpsc::channel();
     commands.send(Command::ChangeFolder { folder: folder().1, change }).unwrap();
     drop(commands);
-    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    worker::run(shared.clone(), &Login::default(), commands_rx, |it| replies.send(it).unwrap());
     let Reply::FolderChanged { done, .. } = replies_rx.try_recv().unwrap() else {
         panic!("no answer")
     };
@@ -415,4 +425,63 @@ fn a_folder_that_appears_before_it_is_accepted_is_not_replaced() {
     let (done, requests) = answer(&fake(config, Box::new(|_, _| true)));
     assert_eq!(done, Ok(None));
     assert_eq!(requests[requests.len() - 2..], ["GET /rest/config", "POST /rest/config/folders"]);
+}
+
+/// Older versions do not know a paused folder.
+#[test]
+fn only_a_file_that_is_gone_ends_its_conflict() {
+    let copy = Conflict { folder: "f".into(), path: "a".into() };
+    let is_left_after = |text: &str| {
+        let (shared, _dir) = shared(json!({}));
+        let fake = fake(json!({ "no file": text }), Box::new(|_, _| true));
+        shared.set_client(Some(fake.session.clone()));
+        shared.state().history.conflicts.insert(copy.clone(), String::new());
+        let (commands, commands_rx) = mpsc::channel();
+        commands.send(Command::ReadConflict { copy: copy.clone() }).unwrap();
+        drop(commands);
+        worker::run(shared.clone(), &Login::default(), commands_rx, drop);
+        !shared.state().history.conflicts.is_empty()
+    };
+    assert!(!is_left_after("No such object in the index"));
+    assert!(is_left_after("no such folder"));
+}
+
+/// Settings are saved one after another, and what comes after a failure is left.
+#[test]
+fn saved_settings_end_at_the_first_failure() {
+    // No system takes such a long name for a file or a value.
+    let login = Login { instance: Some("x".repeat(20_000)), ..Default::default() };
+    let limits = LimitChange { receive: Some(5), send: None };
+    let change = SettingsChange {
+        autostart: Some(true),
+        notifications: Some(false),
+        limits: limits.clone(),
+    };
+    let save = |shared: &Arc<Shared>| {
+        let (commands, commands_rx) = mpsc::channel();
+        let (replies, replies_rx) = mpsc::channel();
+        let change = change.clone();
+        commands.send(Command::ChangeSettings { syncthing: "ONE".into(), change }).unwrap();
+        drop(commands);
+        worker::run(shared.clone(), &login, commands_rx, |it| replies.send(it).unwrap());
+        let Reply::SettingsChanged { saved, problem, .. } = replies_rx.try_recv().unwrap() else {
+            panic!("no answer")
+        };
+        (saved, problem.unwrap().what)
+    };
+    let only_limits = SettingsChange { limits: limits.clone(), ..Default::default() };
+
+    let (with_file, _dir) = shared(json!({}));
+    assert_eq!(save(&with_file), (SettingsChange::default(), Msg::NotConnected));
+    assert!(!with_file.state().muted);
+
+    let fake = fake(devices(false), Box::new(|_, _| true));
+    let without_file = Arc::new(Shared::default());
+    without_file.set_client(Some(fake.session.clone()));
+    assert_eq!(save(&without_file), (only_limits.clone(), Msg::LocalFile));
+
+    with_file.set_client(Some(fake.session.clone()));
+    let expected = SettingsChange { notifications: Some(false), ..only_limits };
+    assert_eq!(save(&with_file), (expected, Msg::System));
+    assert!(with_file.state().muted);
 }

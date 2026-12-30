@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use avoska_desktop::autostart::Login;
 use avoska_desktop::events::Watcher;
 use avoska_desktop::local::{self, Local};
 use avoska_desktop::locate::Locator;
@@ -84,6 +85,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     command_tx.send(Command::UpdateAutostart)?;
 
     let notify = Box::new(|notice| ui::post(|ui| ui.on_notice(notice)));
+    let login =
+        Login { syncthing_home: options.syncthing_home.clone(), instance: options.instance };
     let watcher =
         Watcher::new(shared.clone(), Locator::new(options.syncthing_home), ctl_rx, notify);
     thread::Builder::new().name("st-events".into()).spawn(|| watcher.run())?;
@@ -94,7 +97,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .spawn(move || worker::run_files(files, files_rx, reply))?;
     thread::Builder::new()
         .name("st-config".into())
-        .spawn(move || worker::run(shared, &app_name, command_rx, reply))?;
+        .spawn(move || worker::run(shared, &login, command_rx, reply))?;
     thread::Builder::new().name("instance".into()).spawn(|| {
         shell::serve(listener, |command| match command {
             shell::SHOW => ui::post(|ui| ui.show()),

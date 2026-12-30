@@ -346,22 +346,33 @@ def about_and_autostart(test):
     app.wait("dialog", mark, kind="None")
     assert not autostart_entry(test.desktop)
     try:
-        for on in (True, False):
-            app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=on)
-            entry = autostart_entry(test.desktop)
-            assert bool(entry) == on, entry
-            assert not on or "--hidden" in entry and "avoska-desktop" in entry, entry
+        app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=True)
+        entry = autostart_entry(test.desktop)
+        for part in ("avoska-desktop", "--hidden", "--syncthing-home", str(one.home), "--instance"):
+            assert part in entry, f"{part}: {entry}"
+        # The program was moved, and the user has added something.
+        added = "X-GNOME-Autostart-Delay=9\n" if on_linux(test.desktop.kind) else ""
+        old = re.sub(r"""([\\/])(?=avoska-desktop(\.exe)?["<])""", r"\1gone\1", entry)
+        assert old != entry
+        app.stop()
+        write_autostart_entry(test.desktop, old + added)
+        before = approval()
+        app, mcp = test.mcp_app(one)
+        app.wait("autostart", on=True)
+        assert (autostart_entry(test.desktop), approval()) == (entry + added, before)
+        app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=False)
+        assert not autostart_entry(test.desktop)
         # LaunchAgents have no such switch.
         for switch_off in [] if sys.platform == "darwin" else SWITCHED_OFF:
             save_settings(app, mcp, AT_LOGIN)
             app.stop()
             switch_off(test.desktop)
-            before = autostart_entry(test.desktop), is_approved()
+            before = autostart_entry(test.desktop), approval()
             app, mcp = test.mcp_app(one)
             app.wait("autostart", on=False)
-            assert (autostart_entry(test.desktop), is_approved()) == before, "the choice of the system was changed"
+            assert (autostart_entry(test.desktop), approval()) == before, "the choice of the system was changed"
             app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=True)
-            assert is_approved() in (None, 2), is_approved()
+            assert (approval() or b"\2")[0] == 2, approval()
             app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=False)
     finally:
         if sys.platform == "win32":
@@ -374,12 +385,24 @@ APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\
 
 
 def autostart_entry(desktop):
-    home = Path(desktop.home.name)
     if sys.platform == "win32":
         return registry_value(RUN)
-    path = home / (f"Library/LaunchAgents/{ENTRY}.plist" if sys.platform == "darwin"
-                   else f".config/autostart/{ENTRY}.desktop")
+    path = autostart_file(desktop)
     return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def autostart_file(desktop):
+    return Path(desktop.home.name) / (f"Library/LaunchAgents/{ENTRY}.plist" if sys.platform == "darwin"
+                                      else f".config/autostart/{ENTRY}.desktop")
+
+
+def write_autostart_entry(desktop, text):
+    if sys.platform == "win32":
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
+            winreg.SetValueEx(key, ENTRY, 0, winreg.REG_SZ, text)
+    else:
+        autostart_file(desktop).write_text(text, encoding="utf-8")
 
 
 def registry_value(path):
@@ -391,17 +414,17 @@ def registry_value(path):
         return None
 
 
-def is_approved():
-    """What the Task Manager has about the entry: 2 is on and 3 is off."""
-    value = registry_value(APPROVED) if sys.platform == "win32" else None
-    return value and value[0]
+def approval():
+    """What the Task Manager has about the entry: it begins with 2 when it is on and 3 when it is off."""
+    return registry_value(APPROVED) if sys.platform == "win32" else None
 
 
-def switched_off_by_the_task_manager(_desktop):
-    import winreg
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as key:
-        # The time when it was switched off follows.
-        winreg.SetValueEx(key, ENTRY, 0, winreg.REG_BINARY, b"\x03\0\0\0" + bytes(range(1, 9)))
+def switched_off_by_the_task_manager(time_of_it):
+    def switch_off(_desktop):
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as key:
+            winreg.SetValueEx(key, ENTRY, 0, winreg.REG_BINARY, b"\x03\0\0\0" + time_of_it)
+    return switch_off
 
 
 def forget_autostart():
@@ -414,13 +437,14 @@ def forget_autostart():
 
 def switched_off_by(line):
     def switch_off(desktop):
-        path = Path(desktop.home.name) / f".config/autostart/{ENTRY}.desktop"
-        path.write_text(path.read_text(encoding="utf-8") + line + "\n", encoding="utf-8")
+        write_autostart_entry(desktop, autostart_entry(desktop) + line + "\n")
     return switch_off
 
 
-SWITCHED_OFF = ([switched_off_by_the_task_manager] if sys.platform == "win32" else
-                [switched_off_by("Hidden=true"), switched_off_by("X-GNOME-Autostart-enabled=false")])
+SWITCHED_OFF = ([switched_off_by_the_task_manager(bytes(range(1, 9))), switched_off_by_the_task_manager(bytes(8))]
+                if sys.platform == "win32" else
+                [switched_off_by("Hidden=true"), switched_off_by("X-GNOME-Autostart-enabled=false"),
+                 switched_off_by("OnlyShowIn=Elsewhere;")])
 
 
 @check("checks", lambda kind: kind == "win32")
@@ -897,7 +921,7 @@ def login(test):
     app.stop()
     one.stop()
     desktop = test.desktop
-    entry = Path(desktop.home.name) / f".config/autostart/{ENTRY}.desktop"
+    entry = autostart_file(desktop)
     run(["desktop-file-validate", str(entry)])
     icon = re.search("^Icon=(.*)$", entry.read_text(encoding="utf-8"), re.M)[1]
     assert Path(icon).read_bytes() == (ROOT / "ui/icons/app.png").read_bytes()
@@ -907,9 +931,8 @@ def login(test):
     test.at_end.append(lambda: [stop_tree(process) for process in started()])
     desktop.stop_watcher()
     try:
-        # Only the entry says that it starts without a window.
-        given = {"AVOSKA_LANGUAGE": "en", "AVOSKA_INSTANCE": "e2e", "AVOSKA_SYNCTHING_HOME": str(one.home)}
-        subprocess.run(["gio", "launch", str(entry)], env=desktop.env | given, check=True, timeout=20,
+        # Only the entry says which Syncthing and instance it is and that there is no window.
+        subprocess.run(["gio", "launch", str(entry)], env=desktop.env | {"AVOSKA_LANGUAGE": "en"}, check=True, timeout=20,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         process, = wait_for("the application", started)
         time.sleep(3)

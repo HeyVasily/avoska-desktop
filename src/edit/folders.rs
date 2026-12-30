@@ -303,8 +303,8 @@ fn check_place(client: &Client, new: &NewFolder) -> Result<Vec<FolderConfig>, Pr
     Ok(known)
 }
 
-/// Whether the directory has the files of this folder. Syncthing makes sure of that with a marker in
-/// the directory: without it, all files would count as deleted, on the other devices too.
+/// Whether the directory has the files of this folder. In another one all files would count as deleted, on
+/// the other devices too, and Syncthing only looks whether there is a marker.
 fn check_moved(client: &Client, folder: &FolderRef, marker: &str, to: &str) -> Result<(), Problem> {
     let path = folder_path(client, to)?;
     let known = client.config()?.folders;

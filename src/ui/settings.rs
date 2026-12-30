@@ -17,7 +17,7 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
     data.on_save_settings(move || with(&weak, |ui| ui.save_settings()));
 }
 
-/// The settings that the dialog began with, as far as they are known by now.
+/// The settings that are in effect, as far as they are known by now.
 #[derive(Default)]
 pub struct Shown {
     autostart: Option<bool>,
@@ -27,10 +27,10 @@ pub struct Shown {
 
 /// None when the text is the one that was shown.
 fn changed_limit(text: &SharedString, shown: &SharedString) -> Result<Option<u32>, Msg> {
-    if text == shown {
+    let digits = text.trim();
+    if digits == shown.as_str() {
         return Ok(None);
     }
-    let digits = text.trim();
     let is_number = !digits.is_empty() && digits.bytes().all(|it| it.is_ascii_digit());
     let limit = digits.parse().ok().filter(|it| is_number && *it <= MOST);
     limit.map(Some).ok_or(Msg::NotALimit)
@@ -46,38 +46,48 @@ impl Ui {
         data.set_limits_known(false);
         data.set_limit_in("".into());
         data.set_limit_out("".into());
-        self.send(Command::ReadSettings);
+        self.read_settings();
     }
 
-    pub fn settings_read(&self, settings: &Settings) {
-        if let Ok(on) = settings.autostart {
-            statelog::log("autostart", || json!({ "on": on }));
+    /// Reads the settings for the open dialog.
+    pub fn read_settings(&self) {
+        let dialog = self.dialog.borrow().as_ref().map_or(0, |it| it.number);
+        self.send(Command::ReadSettings { dialog });
+    }
+
+    pub fn settings_read(&self, dialog: u64, settings: &Settings) {
+        log_autostart(settings);
+        if self.is_number(dialog) {
+            self.show_settings(settings);
+            if let Err(problem) = &settings.autostart {
+                self.show_problem(problem);
+            }
         }
-        if !self.is_open(DialogKind::Settings) {
-            return;
-        }
-        // What the user can have edited since stays.
+    }
+
+    /// What the user has edited stays.
+    fn show_settings(&self, settings: &Settings) {
         let data = self.data();
         let mut shown = self.settings.borrow_mut();
-        match &settings.autostart {
-            Ok(on) if shown.autostart.is_none() => {
-                shown.autostart = Some(*on);
-                data.set_start_at_login(*on);
-                data.set_autostart_known(true);
+        if let Ok(on) = settings.autostart {
+            if shown.autostart.is_none_or(|it| it == data.get_start_at_login()) {
+                data.set_start_at_login(on);
             }
-            Ok(_) => {}
-            Err(problem) => self.show_problem(problem),
+            shown.autostart = Some(on);
+            data.set_autostart_known(true);
         }
-        if let Some(limits) = settings.limits
-            && shown.limits.is_none()
-        {
-            let texts = [limits.max_recv_kbps, limits.max_send_kbps];
-            let texts = texts.map(|it| SharedString::from(it.to_string()));
-            data.set_limit_in(texts[0].clone());
-            data.set_limit_out(texts[1].clone());
+        if let Some(limits) = settings.limits {
+            let now = [limits.max_recv_kbps, limits.max_send_kbps];
+            let now = now.map(|it| SharedString::from(it.to_string()));
+            let before = shown.limits.replace(now.clone()).unwrap_or_default();
+            if data.get_limit_in().trim() == before[0].as_str() {
+                data.set_limit_in(now[0].clone());
+            }
+            if data.get_limit_out().trim() == before[1].as_str() {
+                data.set_limit_out(now[1].clone());
+            }
             data.set_limits_in_lan(limits.limit_bandwidth_in_lan);
             data.set_limits_known(true);
-            shown.limits = Some(texts);
         }
     }
 
@@ -110,16 +120,38 @@ impl Ui {
         self.send(Command::ChangeSettings { syncthing: self.seen_syncthing(), change });
     }
 
-    pub fn settings_changed(&self, settings: &Settings, problem: Option<Problem>) {
+    pub fn settings_changed(
+        &self,
+        settings: &Settings,
+        saved: &SettingsChange,
+        problem: Option<Problem>,
+    ) {
         statelog::log("settings", || json!({ "ok": problem.is_none() }));
+        log_autostart(settings);
         if self.asked.get().is_some_and(|asked| self.is_number(asked)) {
-            // The system has the last word about its switch.
-            self.settings.borrow_mut().autostart = None;
-            self.settings_read(settings);
-        } else if let Ok(on) = settings.autostart {
-            statelog::log("autostart", || json!({ "on": on }));
+            self.count_as_saved(saved);
+            self.show_settings(settings);
         }
         self.answered(problem.map_or(Ok(None), Err), Self::close_dialog);
+    }
+
+    /// What was saved is in effect, also when it could not be read again.
+    fn count_as_saved(&self, saved: &SettingsChange) {
+        let mut shown = self.settings.borrow_mut();
+        shown.autostart = saved.autostart.or(shown.autostart);
+        if let Some([receive, send]) = &mut shown.limits {
+            for (shown, saved) in [(receive, saved.limits.receive), (send, saved.limits.send)] {
+                if let Some(limit) = saved {
+                    *shown = limit.to_string().into();
+                }
+            }
+        }
+    }
+}
+
+fn log_autostart(settings: &Settings) {
+    if let Ok(on) = settings.autostart {
+        statelog::log("autostart", || json!({ "on": on }));
     }
 }
 

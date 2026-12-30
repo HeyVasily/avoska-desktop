@@ -1,7 +1,7 @@
 //! What the application knows about Syncthing. Pure data: the event thread changes it, the UI
 //! thread copies from it, and nobody holds its lock during I/O.
 
-use crate::changes::{Change, Conflict, History};
+use crate::changes::{Change, Conflict, Dismissed, History};
 use crate::client::Session;
 use crate::display;
 use crate::gen_ui::FolderMode;
@@ -9,8 +9,10 @@ pub use crate::gen_ui::{CellLock, CellState, ConnState, PauseAction, RowState, T
 use crate::gen_ui::{ChangeKind, ChangeRow, When};
 use crate::local::{Local, Owners, Paused};
 use crate::problem::Problem;
+use crate::statelog;
 use crate::types::*;
 use serde::Deserialize;
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -280,7 +282,7 @@ pub struct AppState {
     pub paused_here: Paused,
     pub history: History,
     /// The conflicts that the user does not want to see any more, as in the file of the application.
-    pub dismissed: Vec<Conflict>,
+    pub dismissed: Vec<Dismissed>,
     /// The user wants no notifications.
     pub muted: bool,
 }
@@ -415,17 +417,20 @@ impl AppState {
         }
     }
 
-    /// Takes over new entries of the history. Returns the hidden conflicts that are gone.
-    pub fn add_changes(&mut self, events: &[Event]) -> Vec<Conflict> {
-        let is_windows = self.version.os == "windows";
-        let dismissed = &self.dismissed;
-        let mut gone = self.history.add(events, is_windows, |it| dismissed.contains(it));
-        gone.retain(|it| self.dismissed.contains(it));
-        gone
+    /// Takes over new entries of the history.
+    pub fn add_changes(&mut self, events: &[Event]) {
+        self.history.add(events, self.version.os == "windows", &mut self.dismissed);
     }
 
-    pub fn set_dismissed(&mut self, dismissed: &[Conflict]) {
-        self.history.conflicts.retain(|it| !dismissed.contains(it));
+    /// All hidden conflicts together with these, as far as they are still there.
+    pub fn with_dismissed(&self, conflicts: &[Conflict]) -> Vec<Dismissed> {
+        let new = conflicts.iter().filter_map(|it| self.history.conflicts.get_key_value(it));
+        let new = new.map(|(copy, seen)| Dismissed { copy: copy.clone(), seen: seen.clone() });
+        self.dismissed.iter().cloned().chain(new).collect()
+    }
+
+    pub fn set_dismissed(&mut self, dismissed: &[Dismissed]) {
+        self.history.conflicts.retain(|copy, _| dismissed.iter().all(|it| it.copy != *copy));
         self.dismissed = dismissed.to_vec();
     }
 
@@ -834,6 +839,8 @@ pub struct Shared {
     local: Mutex<Local>,
     client: Mutex<Option<Session>>,
     visible: AtomicBool,
+    /// What the tray shows.
+    tray: Mutex<Option<TrayState>>,
 }
 
 impl Shared {
@@ -868,6 +875,18 @@ impl Shared {
         *self.client.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = client;
     }
 
+    /// Whether the tray has to change since the last call. Whoever changes the state asks.
+    pub fn is_tray_new(&self) -> bool {
+        let mut shown = self.tray.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let tray = self.state().tray();
+        let is_new = shown.as_ref() != Some(&tray);
+        if is_new {
+            statelog::log("tray", || json!({ "kind": format!("{:?}", tray.kind) }));
+            *shown = Some(tray);
+        }
+        is_new
+    }
+
     pub fn is_visible(&self) -> bool {
         self.visible.load(Ordering::SeqCst)
     }
@@ -880,7 +899,6 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn event(kind: &str, data: serde_json::Value) -> Event {
         Event { id: 1, global_id: 1, kind: kind.into(), time: "2026-01-02".into(), data }
@@ -1017,14 +1035,16 @@ mod tests {
         assert_eq!((row(&state).0, state.tray().kind), (RowState::Error, TrayKind::Error));
         state.apply(&changed("idle"));
         let copy = Conflict { folder: "f".into(), path: COPY.into() };
-        state.set_dismissed(std::slice::from_ref(&copy));
+        let dismissed = state.with_dismissed(&[copy]);
+        state.set_dismissed(&dismissed);
         assert_eq!(state.tray().kind, TrayKind::Idle);
         // After a new connection Syncthing tells of it again.
         state.set_my_id("ME");
         state.add_changes(&[disk("RemoteChangeDetected", "modified", COPY, "OTHER12")]);
         assert!(state.history.conflicts.is_empty());
-        let gone = state.add_changes(&[disk("LocalChangeDetected", "deleted", COPY, "ME")]);
-        assert_eq!(gone, [copy]);
+        let deleted = disk("LocalChangeDetected", "deleted", COPY, "ME");
+        state.add_changes(&[Event { time: "2026-01-03".into(), ..deleted }]);
+        assert_eq!(state.dismissed, []);
     }
 
     #[test]

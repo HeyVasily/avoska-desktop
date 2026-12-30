@@ -158,7 +158,6 @@ fn folder_row(state: &AppState, id: &String, folder: &Folder) -> FolderRow {
         error: folder.error().into(),
         failed_items: number(folder.status.pull_errors),
         missing: folder.is_missing(),
-        conflicts: number(state.history.conflicts_in(id).count() as u64),
         size: if is_known {
             size(folder.status.global_bytes)
         } else {

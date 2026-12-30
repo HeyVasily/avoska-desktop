@@ -4,7 +4,7 @@ use crate::client::{Client, Error, Session};
 use crate::edit;
 use crate::locate::{Located, Locator};
 use crate::problem::{Msg, Problem};
-use crate::state::{ConnState, Effect, Failure, Request, Shared, TrayState};
+use crate::state::{ConnState, Effect, Failure, Request, Shared};
 use crate::statelog;
 use crate::types::{Event, SystemVersion};
 use serde_json::json;
@@ -54,7 +54,7 @@ impl Cursor {
 pub enum Notice {
     /// The state changed while the window is visible.
     Changed,
-    Tray(TrayState),
+    Tray,
     Failed(Failure),
     /// A device wants to connect, for the first time in this run.
     Asked {
@@ -82,7 +82,6 @@ pub struct Watcher {
     locator: Locator,
     ctl: Receiver<Ctl>,
     notify: Box<dyn Fn(Notice) + Send>,
-    tray: Option<TrayState>,
     last_push: Option<Instant>,
     /// Why the file could not be saved the last time.
     unsaved: Option<Problem>,
@@ -96,16 +95,7 @@ impl Watcher {
         ctl: Receiver<Ctl>,
         notify: Box<dyn Fn(Notice) + Send>,
     ) -> Self {
-        Self {
-            shared,
-            locator,
-            ctl,
-            notify,
-            tray: None,
-            last_push: None,
-            unsaved: None,
-            quit: false,
-        }
+        Self { shared, locator, ctl, notify, last_push: None, unsaved: None, quit: false }
     }
 
     /// Returns when the application quits.
@@ -377,11 +367,8 @@ impl Watcher {
     /// Tells the UI what has changed. While the window is hidden this is only the tray state.
     /// False when the update of the window was put off to keep to one per second.
     fn publish(&mut self, now: bool) -> bool {
-        let tray = self.shared.state().tray();
-        if self.tray.as_ref() != Some(&tray) {
-            statelog::log("tray", || json!({ "kind": format!("{:?}", tray.kind) }));
-            self.tray = Some(tray.clone());
-            (self.notify)(Notice::Tray(tray));
+        if self.shared.is_tray_new() {
+            (self.notify)(Notice::Tray);
         }
         if !self.shared.is_visible() {
             return true;

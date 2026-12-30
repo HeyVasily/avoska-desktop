@@ -4,6 +4,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 
 from mcp_client import Gone
 from share_checks import done
@@ -19,11 +20,13 @@ def state_check(function):
 
 
 def texts_of(mcp, kind):
-    """(label, description) of the elements of this type, from the top."""
+    """(label, description) of the elements of this type, from the top. Syncthing on macOS gives the names
+    in the other Unicode form."""
     found = mcp.call("query_element_descendants", elementHandle=mcp.root(), findAll=True, queryStack=[
         {"matchDescendants": True}, {"matchElementTypeName": kind}]).get("elementHandles", [])
     properties = [mcp.call("get_element_properties", elementHandle=element) for element in found]
-    return [(it.get("accessibleLabel", ""), it.get("accessibleDescription", "")) for it in properties]
+    return [tuple(unicodedata.normalize("NFC", it.get(key, ""))
+                  for key in ("accessibleLabel", "accessibleDescription")) for it in properties]
 
 
 def expect_changes(mcp, *expected):
@@ -119,6 +122,7 @@ def conflict_in_the_window(test, version):
     mcp.click("Hide message")
     app.wait("conflicts-hidden", mark, ok=True)
     app.wait("dialog", mark, kind="None")
+    app.wait("tray", mark, kind="Idle")
     assert not mcp.find_all("Details")
     app.stop()
     pair.open_window()

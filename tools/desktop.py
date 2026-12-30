@@ -116,7 +116,7 @@ class Desktop:
         self.env = dict(os.environ)
         if sys.platform == "darwin":
             self.env["HOME"] = self.home.name
-            # Every real home has it, and the autostart library creates only the directory below.
+            # Every real home has it.
             (Path(self.home.name) / "Library").mkdir()
         elif sys.platform == "win32":
             # Where the application keeps its file.

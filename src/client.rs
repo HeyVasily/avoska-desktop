@@ -249,7 +249,8 @@ impl Client {
         let query = [("folder", folder), ("file", path)];
         match self.get::<FileVersions>("/rest/db/file", &query, QUICK) {
             Ok(it) => Ok(Some(it.local).filter(|it| !it.name.is_empty() && !it.deleted)),
-            Err(Error::Http(404, _)) => Ok(None),
+            // It says 404 about a folder that it does not know too.
+            Err(Error::Http(404, text)) if text.starts_with("No such object") => Ok(None),
             Err(error) => Err(error),
         }
     }

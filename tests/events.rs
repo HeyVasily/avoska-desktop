@@ -2,6 +2,7 @@
 
 mod common;
 
+use avoska_desktop::autostart::Login;
 use avoska_desktop::changes::Conflict;
 use avoska_desktop::edit::{DeviceChange, NewFolder, Origin};
 use avoska_desktop::events::{Ctl, Notice, Watcher};
@@ -134,7 +135,9 @@ fn replied(running: &Running, command: Command) -> Reply {
     let (replies, replies_rx) = mpsc::channel();
     commands.send(command).unwrap();
     drop(commands);
-    worker::run(running.shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    worker::run(running.shared.clone(), &Login::default(), commands_rx, |it| {
+        replies.send(it).unwrap()
+    });
     replies_rx.try_recv().unwrap()
 }
 
@@ -556,7 +559,11 @@ fn the_history_and_its_conflicts_follow_syncthing() {
     assert!(matches!(hidden, Reply::ConflictsDismissed(Ok(()))), "{hidden:?}");
     assert_eq!(row(), RowState::OnlyHere);
     assert_eq!(syncthing.read(COPY).as_deref(), Some("their text"));
-    assert_eq!(Local::load(Some(file.clone())).dismissed(), [copy]);
+    let is_hidden = || {
+        let local = Local::load(Some(file.clone()));
+        local.dismissed().iter().any(|it| it.copy == copy && !it.seen.is_empty())
+    };
+    assert!(is_hidden());
 
     // Only an event about the folder tells that there is something new.
     syncthing.write("in/a.txt", "another text");
@@ -568,9 +575,17 @@ fn the_history_and_its_conflicts_follow_syncthing() {
     std::fs::remove_file(syncthing.folder_path().join(COPY)).unwrap();
     syncthing.scan();
     wait_for("the end of the copy", || newest()[0].kind == ChangeKind::DeletedHere);
-    wait_for("the file of the application", || {
-        Local::load(Some(file.clone())).dismissed().is_empty()
-    });
+    wait_for("the file of the application", || !is_hidden());
+
+    // Its deletion can be missing in the history, as that is short.
+    let made =
+        Conflict { path: "never there.sync-conflict-20260102-030405-ABCDEFG".into(), ..copy };
+    running.shared.state().history.conflicts.insert(made.clone(), String::new());
+    assert_eq!(row(), RowState::Conflict);
+    let read = Command::ReadConflict { copy: made };
+    let Reply::Conflict { versions, .. } = replied(&running, read) else { panic!() };
+    assert_eq!(versions.unwrap().copy, None);
+    assert_eq!(row(), RowState::OnlyHere);
 
     // Syncthing forgets the history, and the numbers of its events start again.
     syncthing.stop();

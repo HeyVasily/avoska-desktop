@@ -7,7 +7,7 @@ use crate::changes::{Conflict, original};
 use crate::display;
 use crate::edit::FolderChange;
 use crate::gen_ui::{Data, DialogKind, FileVersion, ItemFailure, RowState};
-use crate::problem::Problem;
+use crate::problem::{Msg, Problem};
 use crate::state::{self, AppState};
 use crate::statelog;
 use crate::tree::size;
@@ -36,7 +36,7 @@ fn version(path: &str, answer: Option<&Option<types::FileVersion>>) -> FileVersi
 /// Whether there is still something to say in the dialog.
 pub fn has_issue(state: &AppState, dialog: &Dialog) -> bool {
     match &dialog.conflict {
-        Some(copy) => state.history.conflicts.contains(copy),
+        Some(copy) => state.history.conflicts.contains_key(copy),
         None => state.folders.get(&dialog.subject).is_some_and(|it| it.is_failing() && !it.paused),
     }
 }
@@ -52,16 +52,33 @@ impl Ui {
             self.show_dialog(DialogKind::Problem, &subject, row);
             self.send(Command::ReadFailures { folder: subject });
         } else if folder.state == RowState::Conflict {
-            let copy = self.shared.state().history.conflicts_in(&subject).next().cloned();
-            let Some(copy) = copy else { return };
+            let mut others: Vec<_> =
+                self.shared.state().history.conflicts_in(&subject).cloned().collect();
+            if others.is_empty() {
+                return;
+            }
+            let copy = others.remove(0);
             let place = copy.path.rsplit_once('/').map_or("", |it| it.0);
             data.set_conflict_place(display::line(place).into());
             data.set_hide_all_conflicts(false);
             self.show_versions(&copy, None);
             let conflict = Some(copy.clone());
             let kind = DialogKind::Conflict;
-            self.present(Dialog { kind, subject, conflict, ..Default::default() }, row);
+            self.present(Dialog { kind, subject, conflict, others, ..Default::default() }, row);
+            self.count_conflicts();
             self.send(Command::ReadConflict { copy });
+        }
+    }
+
+    /// Counts those that were there when the dialog was opened and are still there.
+    pub fn count_conflicts(&self) {
+        let Some(dialog) = &mut *self.dialog.borrow_mut() else { return };
+        let state = self.shared.state();
+        dialog.others.retain(|it| state.history.conflicts.contains_key(it));
+        let data = self.data();
+        data.set_other_conflicts(dialog.others.len().try_into().unwrap_or(i32::MAX));
+        if dialog.others.is_empty() {
+            data.set_hide_all_conflicts(false);
         }
     }
 
@@ -73,12 +90,17 @@ impl Ui {
     }
 
     pub fn versions_read(&self, copy: &Conflict, versions: Result<Versions, Problem>) {
+        self.follow_tray();
         let is_shown =
             self.dialog.borrow().as_ref().is_some_and(|it| it.conflict.as_ref() == Some(copy));
         if !is_shown {
             return;
         }
         match versions {
+            Ok(Versions { copy: None, .. }) => {
+                self.close_with(Msg::CopyGone);
+                self.refresh();
+            }
             Ok(versions) => self.show_versions(copy, Some(&versions)),
             Err(problem) => self.show_problem(&problem),
         }
@@ -97,16 +119,16 @@ impl Ui {
 
     /// The user has seen that there are two versions.
     pub fn hide_conflicts(&self, dialog: &Dialog) {
-        let conflicts = if self.data().get_hide_all_conflicts() {
-            self.shared.state().history.conflicts_in(&dialog.subject).cloned().collect()
-        } else {
-            dialog.conflict.iter().cloned().collect()
-        };
+        let mut conflicts = Vec::from_iter(dialog.conflict.clone());
+        if self.data().get_hide_all_conflicts() {
+            conflicts.extend(dialog.others.iter().cloned());
+        }
         self.ask(|_| Command::DismissConflicts(conflicts));
     }
 
     pub fn conflicts_hidden(&self, done: Result<(), Problem>) {
         statelog::log("conflicts-hidden", || json!({ "ok": done.is_ok() }));
+        self.follow_tray();
         self.answered(done.map(|()| None), Self::close_dialog);
     }
 
