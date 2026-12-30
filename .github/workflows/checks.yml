@@ -1,30 +1,34 @@
 name: Checks
+run-name: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'Checks on macOS' || '' }}
 
+# GitHub often has no macOS machine for a long time, so macOS has runs of its own, every week and by
+# hand, and no pull request waits for it.
 on:
   pull_request:
   push:
     branches: [master]
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'macos-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   checks:
+    # The rules of the repository require these names, so they do not contain versions.
+    name: Checks (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The tests of the Linux desktop need the system Python with python3-gi.
-          - os: ubuntu-24.04
-            python: /usr/bin/python3
-          - os: windows-2022
-            python: python
-          - os: macos-15
-            python: python
+        # The tests of the Linux desktop need the system Python with python3-gi.
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '[{"system":"macOS","os":"macos-15","python":"python"}]'
+          || '[{"system":"Linux","os":"ubuntu-24.04","python":"/usr/bin/python3"},{"system":"Windows","os":"windows-2022","python":"python"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     env:
@@ -79,7 +83,7 @@ jobs:
           SLINT_EMIT_DEBUG_INFO: '1'
         run: cargo build --release --locked --features e2e-hooks,slint/mcp --target-dir target/e2e
       - name: Save compiled dependencies
-        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
