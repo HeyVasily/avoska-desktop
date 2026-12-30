@@ -1,30 +1,57 @@
 name: Checks
+run-name: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'Checks on macOS' || '' }}
 
+# GitHub often has no macOS machine for a long time, so macOS has runs of its own and no pull request
+# waits for it: by hand, and four times a day if `master` has a commit without a result on macOS.
 on:
   pull_request:
   push:
     branches: [master]
+  schedule:
+    - cron: '17 1,7,13,19 * * *'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: checks-${{ github.ref }}
+  group: checks-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'macos-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  untested:
+    name: Is there something new for macOS
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      found: ${{ steps.runs.outputs.found }}
+    steps:
+      # A run that got no machine is cancelled and has no result, so the next one tries again.
+      - id: runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          results=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs?head_sha=$GITHUB_SHA&per_page=100" \
+            --jq '[.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch")
+                   | select(.conclusion == "success" or .conclusion == "failure")] | length')
+          echo "Results on macOS for $GITHUB_SHA: $results"
+          if [ "$results" = 0 ]; then echo found=true; else echo found=false; fi >> "$GITHUB_OUTPUT"
+
   checks:
+    needs: untested
+    if: ${{ !cancelled() && needs.untested.outputs.found != 'false' }}
+    # The rules of the repository require these names, so they do not contain versions.
+    name: Checks (${{ matrix.system }})
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The tests of the Linux desktop need the system Python with python3-gi.
-          - os: ubuntu-24.04
-            python: /usr/bin/python3
-          - os: windows-2022
-            python: python
-          - os: macos-15
-            python: python
+        # The tests of the Linux desktop need the system Python with python3-gi.
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+          && '[{"system":"macOS","os":"macos-15","python":"python"}]'
+          || '[{"system":"Linux","os":"ubuntu-24.04","python":"/usr/bin/python3"},{"system":"Windows","os":"windows-2022","python":"python"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     env:
@@ -79,7 +106,7 @@ jobs:
           SLINT_EMIT_DEBUG_INFO: '1'
         run: cargo build --release --locked --features e2e-hooks,slint/mcp --target-dir target/e2e
       - name: Save compiled dependencies
-        if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
