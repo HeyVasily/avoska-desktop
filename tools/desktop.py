@@ -92,7 +92,8 @@ class App:
             for event in self.events()[since:]:
                 if event["event"] == kind and all(event.get(key) == value for key, value in fields.items()):
                     return event
-        return wait_for(f"{kind} {fields} in the state log", found, seconds, 0.05)
+        return wait_for(lambda: f"{kind} {fields} in the state log, last seen {self.events(kind)[-1:]}", found, seconds,
+                        0.05)
 
     def stop(self):
         stop_tree(self.process)
@@ -229,6 +230,18 @@ class Desktop:
                     flags = up | (1 if key in extended else 0)
                     ctypes.windll.user32.keybd_event(codes.get(key) or ord(key.upper()), 0, flags, 0)
         time.sleep(0.15)
+
+
+class NoDesktop(Desktop):
+    """For checks without a window."""
+
+    kind = "none"
+
+    def screen_size(self):
+        return None
+
+    def screenshot(self, name):
+        """Nothing: the screen belongs to somebody else."""
 
 
 def windows_tray_buttons():
