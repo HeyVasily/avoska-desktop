@@ -305,6 +305,12 @@ export component FolderButtons inherits HorizontalLayout {
     if !root.asks: Btn {
         text: Data.dialog == DialogKind.offer ? @tr("Back") : @tr("Cancel");
         clicked => { Data.go-back(); }
+        init => {
+            // The warning is read first.
+            if Data.dialog == DialogKind.offer && Data.offer-here != "" {
+                self.take-focus();
+            }
+        }
     }
     if root.can-accept: Btn {
         text: Data.dialog == DialogKind.offer ? @tr("Accept folder") : @tr("Add folder");
@@ -314,7 +320,7 @@ export component FolderButtons inherits HorizontalLayout {
         clicked => { Data.save-folder(); }
         init => {
             // Without a path there is nothing to type.
-            if Data.dialog == DialogKind.offer && Data.offer-here != "" {
+            if root.asks && Data.offer-here != "" {
                 self.take-focus();
             }
         }

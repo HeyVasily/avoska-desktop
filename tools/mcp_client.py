@@ -1,7 +1,9 @@
 """Client for the server that the `slint/mcp` build of the application embeds."""
 import base64
+import contextlib
+import http.client
 import json
-import urllib.request
+import select
 
 from syncthing_fixture import free_port, wait_for
 
@@ -14,7 +16,6 @@ class Mcp:
     def __init__(self):
         self.port = free_port()
         self.env = {"SLINT_MCP_PORT": str(self.port)}
-        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def connect(self):
         def windows():
@@ -27,14 +28,37 @@ class Mcp:
 
     def content(self, tool, **arguments):
         body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
-        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", json.dumps(body).encode(),
-                                         {"Content-Type": "application/json"})
-        with self.opener.open(request, timeout=60) as answer:
-            reply = json.load(answer)
+        reply = self.answer(tool, json.dumps(body).encode())
         result = reply.get("result")
         if result is None or result.get("isError"):
             raise AssertionError(f"{tool}: {json.dumps(reply)[:300]}")
         return result["content"][0]
+
+    def answer(self, tool, body):
+        """On Windows the server sometimes never sees a request, although the window goes on working. What
+        only reads is asked again then, on another connection. A window that hangs answers neither."""
+        with contextlib.ExitStack() as connections:
+            def ask():
+                connection = connections.enter_context(contextlib.closing(
+                    http.client.HTTPConnection("127.0.0.1", self.port, timeout=60)))
+                connection.request("POST", "/mcp", body, {"Content-Type": "application/json"})
+                return connection
+
+            def first(asked, seconds):
+                ready = select.select([it.sock for it in asked], [], [], seconds)[0]
+                return next((it for it in asked if it.sock in ready), None)
+
+            asked = [ask()]
+            reads = tool.startswith(("get_", "query_", "list_"))
+            answered = first(asked, 10 if reads else 60)
+            if not answered and reads:
+                asked.append(ask())
+                answered = first(asked, 50)
+                if answered is asked[1]:
+                    print(f"NOTE     {tool}: only the second request was answered", flush=True)
+            if not answered:
+                raise TimeoutError(f"no answer to {tool}")
+            return json.load(answered.getresponse())
 
     def call(self, tool, **arguments):
         return json.loads(self.content(tool, **arguments).get("text") or "{}")

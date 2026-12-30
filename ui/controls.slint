@@ -147,7 +147,10 @@ export component Pressable inherits Rectangle {
         focus-gained(reason) => { Input.focused(reason); }
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
-                root.clicked();
+                // A key that is held must not answer the question that it has opened.
+                if !event.repeat {
+                    root.clicked();
+                }
                 return accept;
             }
             return reject;

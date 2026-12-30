@@ -268,10 +268,26 @@ fn a_declined_offer_is_asked_about_before_the_folder_is_shared() {
         assert_eq!(test.dialog(), dialog, "where it was opened");
         test.data().invoke_close_dialog();
     }
+    // Pressing the key once more does not accept it.
+    test.press("Docs, Phone");
+    test.key(Key::Return);
+    assert_eq!((test.dialog(), test.asked()), (DialogKind::None, vec![]));
     test.press("Docs, Phone");
     test.click("Accept folder");
     let offer = OfferRef { declined: true, ..offer_of("docs", PHONE, "Theirs") };
     assert_eq!(test.asked(), [Asked::Answer(offer, Answer::Existing(folder("docs")))]);
+}
+
+#[test]
+fn a_key_that_is_held_does_not_answer() {
+    let test = open();
+    test.press("Docs, PC");
+    assert_eq!(test.dialog(), DialogKind::RevokeOffer);
+    let repeated = WindowEvent::KeyPressRepeated { text: Key::Return.into() };
+    test.ui.window.window().dispatch_event(repeated);
+    assert_eq!(test.dialog(), DialogKind::RevokeOffer);
+    test.key(Key::Return);
+    assert_eq!(test.dialog(), DialogKind::None, "the focus is on Back");
 }
 
 #[test]
