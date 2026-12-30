@@ -10,6 +10,7 @@ component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> placeholder;
     in-out property <string> text <=> edit.text;
+    in property <bool> read-only <=> edit.read-only;
     callback accepted();
     callback edited();
 
@@ -157,7 +158,8 @@ export component ConnectButtons inherits HorizontalLayout {
     }
 }
 
-// How the device is called here. The ID comes first, because it has to be compared.
+// How the device is called here. The ID comes first, because it has to be compared. While a change
+// is under way, nothing can be typed that its answer would close.
 export component Names inherits VerticalLayout {
     spacing: 10px;
     init => {
@@ -169,12 +171,14 @@ export component Names inherits VerticalLayout {
         label: @tr("Name on this computer");
         placeholder: @tr("The name that the device has itself");
         text <=> Data.peer-name;
+        read-only: Data.changing;
         accepted => { Data.connect-peer(); }
     }
     Field {
         label: @tr("Owner, stored only on this computer");
         placeholder: @tr("Empty for your own device");
         text <=> Data.peer-owner;
+        read-only: Data.changing;
         accepted => { Data.connect-peer(); }
     }
 }

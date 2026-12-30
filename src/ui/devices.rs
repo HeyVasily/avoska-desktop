@@ -6,7 +6,7 @@ use crate::display;
 use crate::edit::{DeviceChange, Origin};
 use crate::gen_ui::{Data, DialogKind};
 use crate::problem::{Msg, Problem};
-use crate::state::{ConnState, short_id};
+use crate::state::ConnState;
 use crate::statelog;
 use crate::types::Discovered;
 use crate::worker::{Command, DeviceRef};
@@ -64,12 +64,14 @@ impl Ui {
 
     /// Puts what is known about the device into the fields.
     pub fn fill_names(&self, id: &str) {
-        let (peer, owner) = {
+        let (peer, given, owner) = {
             let state = self.shared.state();
-            (super::rows::peer(&state, id), state.owners.get(id).cloned().unwrap_or_default())
+            // Not the name in the window, which is the ID for a device without one.
+            let given = state.devices.get(id).map(|it| display::line(&it.given_name));
+            let owner = state.owners.get(id).cloned().unwrap_or_default();
+            (super::rows::peer(&state, id), given, owner)
         };
-        // A device without a name shows its ID, which is not to become its name.
-        let name = if peer.name == short_id(id) { String::new() } else { limited(&peer.name) };
+        let name = limited(given.as_deref().unwrap_or(&peer.name));
         let data = self.data();
         data.set_peer_name(name.as_str().into());
         data.set_peer_owner(owner.as_str().into());
@@ -198,7 +200,7 @@ impl Ui {
         if done.is_ok() {
             // Still in this state, so that the dialog does not take the change for one from outside.
             self.changed(None);
-            if self.is_about_peer(id) {
+            if self.is_answered(id, change) {
                 self.data().set_entered_id("".into());
                 match change {
                     DeviceChange::Add { .. } | DeviceChange::Edit { .. } => self.open_device(id),
@@ -215,18 +217,16 @@ impl Ui {
         }
     }
 
-    /// Whether the open dialog is a question about this device.
-    fn is_about_peer(&self, id: &str) -> bool {
-        let is_question = |kind| {
-            matches!(
-                kind,
-                DialogKind::Verify
-                    | DialogKind::Request
-                    | DialogKind::RemoveDevice
-                    | DialogKind::EditDevice
-            )
+    /// Whether nothing is left to do in the open dialog after this change of the device. The user can
+    /// have gone on to another question about it meanwhile.
+    fn is_answered(&self, id: &str, change: &DeviceChange) -> bool {
+        let kinds: &[_] = match change {
+            DeviceChange::Add { .. } => &[DialogKind::Verify, DialogKind::Request],
+            DeviceChange::Edit { .. } => &[DialogKind::EditDevice],
+            DeviceChange::Dismiss | DeviceChange::Ignore => &[DialogKind::Request],
+            DeviceChange::Remove => &[DialogKind::RemoveDevice, DialogKind::EditDevice],
         };
-        self.dialog.borrow().as_ref().is_some_and(|it| is_question(it.kind) && it.subject == id)
+        self.dialog.borrow().as_ref().is_some_and(|it| kinds.contains(&it.kind) && it.subject == id)
     }
 
     /// Brings the device of the dialog up to date. False when it is gone.

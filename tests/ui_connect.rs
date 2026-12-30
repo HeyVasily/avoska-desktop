@@ -464,18 +464,72 @@ fn a_name_and_an_owner_can_be_changed_later() {
 
     // A device without a name shows its ID, which must not become the name.
     test.click("Cancel");
-    test.shared.state().devices.get_mut(KNOWN).unwrap().name = "KNOWN77".into();
-    test.ui.refresh();
+    let give_name = |name: &str| {
+        let device = json!({ "deviceID": KNOWN, "name": name });
+        let config = json!({ "devices": [device] });
+        test.shared.state().set_config(serde_json::from_value(config).unwrap());
+        test.ui.refresh();
+    };
+    give_name("");
     test.click("Name and owner");
     assert_eq!(test.data().get_peer_name(), "");
 
+    // The same text as a name can be cleared.
+    test.click("Cancel");
+    give_name("KNOWN77");
+    test.click("Name and owner");
+    assert_eq!(test.data().get_peer_name(), "KNOWN77");
+    test.data().set_peer_name("".into());
+    test.click("Save");
+    assert_eq!(test.changes(), [(device(KNOWN), edit(Some(""), None))]);
+    test.reply(KNOWN, edit(Some(""), None), Ok(()));
+    test.click("Name and owner");
+
     // What is there already is not corrected on the way.
     test.click("Cancel");
-    test.shared.state().devices.get_mut(KNOWN).unwrap().name = "two  spaces ".into();
-    test.ui.refresh();
+    give_name("two  spaces ");
     test.click("Name and owner");
     test.click("Save");
     assert_eq!(test.changes(), []);
+}
+
+#[test]
+fn a_late_answer_takes_nothing_away() {
+    let test = open();
+    let change = DeviceChange::Edit { name: None, owner: Some("Ann".into()) };
+    let save = || {
+        test.data().invoke_open_dialog(DialogKind::EditDevice, 0);
+        test.data().set_peer_owner("Ann".into());
+        test.click("Save");
+        assert_eq!(test.changes(), [(device(KNOWN), change.clone())]);
+    };
+    let types = || {
+        let before = test.data().get_peer_name();
+        test.key("x");
+        test.data().get_peer_name() != before
+    };
+    // Neither in the same dialog nor in the next one can anything be typed that gets lost.
+    save();
+    assert!(!types());
+    test.click("Cancel");
+    test.click("Name and owner");
+    assert!(!types());
+    test.reply(KNOWN, change.clone(), Err(Msg::NotConnected.into()));
+    assert!(types());
+
+    // Another question about the device stays open.
+    save();
+    test.click("Cancel");
+    test.click("Remove device");
+    test.reply(KNOWN, change.clone(), Ok(()));
+    assert_eq!(test.dialog(), DialogKind::RemoveDevice);
+
+    // The answer to declining comes when the user has entered the ID to connect it after all.
+    test.data().invoke_open_request(PHONE.into());
+    test.click("Decline");
+    test.data().invoke_open_nearby(PHONE.into());
+    test.reply(PHONE, DeviceChange::Dismiss, Ok(()));
+    assert_eq!(test.dialog(), DialogKind::Verify);
 }
 
 #[test]

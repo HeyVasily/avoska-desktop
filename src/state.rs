@@ -102,7 +102,10 @@ const REFUSED_AFTER: f64 = 3.0;
 
 #[derive(Debug, Clone, Default)]
 pub struct Device {
+    /// For the window; the short ID when there is none.
     pub name: String,
+    /// As Syncthing has it.
+    pub given_name: String,
     pub paused: bool,
     pub connected: bool,
     pub introduced_by: String,
@@ -220,9 +223,10 @@ pub struct AppState {
     /// Devices that were connected here after they had asked, so nothing is left to do on them. Only
     /// for the text about the wait, and only in this run.
     pub accepted: BTreeSet<String>,
-    /// The requests that the user was told about in this run of the application. An entry stays
-    /// when the request goes away: Syncthing brings a dismissed one back within a minute.
-    pub announced: BTreeSet<String>,
+    /// The requests that the user was told about in this run of the application, as (own ID of the
+    /// Syncthing, device). An entry stays when the request goes away: Syncthing brings a dismissed
+    /// one back within a minute, and another Syncthing can be followed by the first one again.
+    pub announced: BTreeSet<(String, String)>,
     /// Whose the devices are; the file of the application has the same.
     pub owners: Owners,
     /// The devices that this application has paused; see `edit`. The file only mirrors this.
@@ -245,7 +249,6 @@ impl AppState {
             self.requests.clear();
             self.declined.clear();
             self.accepted.clear();
-            self.announced.clear();
         }
     }
 
@@ -282,6 +285,7 @@ impl AppState {
             }
             let mut entry = old.remove(&id).unwrap_or_default();
             entry.name = name;
+            entry.given_name = device.name;
             entry.paused = device.paused;
             entry.introduced_by = device.introduced_by;
             entry
@@ -360,10 +364,11 @@ impl AppState {
 
     /// The requests that the user was not told about yet. From now on he was.
     pub fn new_requests(&mut self) -> Vec<(String, Request)> {
-        let new = self.requests.iter().filter(|(id, _)| !self.announced.contains(*id));
-        let new: Vec<_> = new.map(|(id, it)| (id.clone(), it.clone())).collect();
-        self.announced.extend(new.iter().map(|(id, _)| id.clone()));
-        new
+        let requests = self.requests.iter();
+        requests
+            .filter(|(id, _)| self.announced.insert((self.my_id.clone(), (*id).clone())))
+            .map(|(id, it)| (id.clone(), it.clone()))
+            .collect()
     }
 
     /// The devices of an answer about the local network that could be connected, with an address.
@@ -742,6 +747,17 @@ mod tests {
         assert!(set(&mut state, &["A", "B"]).is_empty());
         let pending = event("PendingDevicesChanged", json!({"removed": []}));
         assert_eq!(state.apply(&pending), Effect::ReloadPending);
+    }
+
+    #[test]
+    fn a_request_stays_known_while_another_syncthing_runs() {
+        let mut state = AppState::default();
+        let mut is_new_in = |own_id: &str| {
+            state.set_my_id(own_id);
+            state.set_requests([("NEW".to_owned(), Default::default())].into());
+            !state.new_requests().is_empty()
+        };
+        assert_eq!(["A", "B", "A", "B"].map(&mut is_new_in), [true, true, false, false]);
     }
 
     #[test]
