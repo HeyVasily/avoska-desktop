@@ -7,7 +7,7 @@ use avoska_desktop::locate::Locator;
 use avoska_desktop::shell::{self, Instance};
 use avoska_desktop::state::Shared;
 use avoska_desktop::ui::{self, Ui};
-use avoska_desktop::worker::{self, Command};
+use avoska_desktop::worker;
 use std::error::Error;
 use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
@@ -81,8 +81,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (files_tx, files_rx) = mpsc::channel();
     let (ctl_tx, ctl_rx) = mpsc::channel();
     let ui = Ui::new(shared.clone(), command_tx.clone(), files_tx, ctl_tx)?;
-    // The program can have been moved since.
-    command_tx.send(Command::UpdateAutostart)?;
 
     let notify = Box::new(|notice| ui::post(|ui| ui.on_notice(notice)));
     let login =

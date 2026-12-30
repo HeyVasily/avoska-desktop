@@ -232,7 +232,7 @@ impl Watcher {
         }
         self.load_config(&session, true)?;
         self.load_requests(&session)?;
-        self.load_changes(&session)?;
+        edit::load_changes(&self.shared, &session)?;
         self.shared.set_client(Some(session.clone()));
         let mut state = self.shared.state();
         state.conn = ConnState::Connected;
@@ -290,13 +290,6 @@ impl Watcher {
         Ok(())
     }
 
-    fn load_changes(&self, client: &Session) -> Result<(), Error> {
-        if let Some(problem) = edit::load_changes(&self.shared, client)? {
-            (self.notify)(Notice::NotSaved(problem));
-        }
-        Ok(())
-    }
-
     /// None when Syncthing has restarted, events were lost or the application quits, else the error.
     fn follow(&mut self, client: &Session, mut cursor: Cursor) -> Option<Error> {
         let mut pending = false;
@@ -338,7 +331,7 @@ impl Watcher {
             if requests && let Err(error) = self.load_requests(client) {
                 return Some(error);
             }
-            if changes && let Err(error) = self.load_changes(client) {
+            if changes && let Err(error) = edit::load_changes(&self.shared, client) {
                 return Some(error);
             }
             let changed = pending || !events.is_empty();

@@ -59,9 +59,9 @@ folder has an ignore file that Syncthing did not report.
 The start at login is off until you switch it on. The application then starts in the tray, without a
 window, and waits for the tray and for Syncthing if they come later. The switch shows what the
 system has: an entry that was switched off there, for example in the Task Manager or in the settings
-of the desktop, stays off. After the program was moved, its next start corrects only the path in an
-entry that is on. `--syncthing-home` and `--instance` are kept in the entry. On Linux the entry is a
-file in `~/.config/autostart`, on Windows a value in the registry under `Run`, on macOS a
+of the desktop, stays off. The entry keeps the program and the options, such as `--instance`, with
+which it was switched on; after moving the program, switch it off and on again. On Linux the entry
+is a file in `~/.config/autostart`, on Windows a value in the registry under `Run`, on macOS a
 LaunchAgent; there the switch shows whether the file of the agent is there, not what `launchctl
 disable` has set.
 

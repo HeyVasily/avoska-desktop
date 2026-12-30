@@ -127,28 +127,14 @@ pub fn load_config(
     Ok(saved.err())
 }
 
-/// Reads what is new in the history of Syncthing. The problem says that the file of the application
-/// could not follow.
-pub fn load_changes(
-    shared: &Shared,
-    session: &Session,
-) -> Result<Option<Problem>, crate::client::Error> {
+/// Reads what is new in the history of Syncthing.
+pub fn load_changes(shared: &Shared, session: &Session) -> Result<(), crate::client::Error> {
     let since = shared.state().history.last;
-    let events = match session.changes(since) {
-        Err(error) if !error.is_disconnect() => return Ok(None),
-        events => events?,
-    };
-    let mut local = shared.local();
-    let dismissed = {
-        let mut state = shared.state();
-        let before = state.dismissed.len();
-        state.add_changes(&events);
-        if state.dismissed.len() == before {
-            return Ok(None);
-        }
-        state.dismissed.clone()
-    };
-    Ok(local.set_dismissed(dismissed).err())
+    match session.changes(since) {
+        Err(error) if !error.is_disconnect() => {}
+        events => shared.state().add_changes(&events?),
+    }
+    Ok(())
 }
 
 /// The user does not want to see these conflicts any more. The files stay as they are.

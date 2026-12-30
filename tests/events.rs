@@ -561,7 +561,7 @@ fn the_history_and_its_conflicts_follow_syncthing() {
     assert_eq!(syncthing.read(COPY).as_deref(), Some("their text"));
     let is_hidden = || {
         let local = Local::load(Some(file.clone()));
-        local.dismissed().iter().any(|it| it.copy == copy && !it.seen.is_empty())
+        local.dismissed() == [copy.clone()]
     };
     assert!(is_hidden());
 
@@ -575,12 +575,14 @@ fn the_history_and_its_conflicts_follow_syncthing() {
     std::fs::remove_file(syncthing.folder_path().join(COPY)).unwrap();
     syncthing.scan();
     wait_for("the end of the copy", || newest()[0].kind == ChangeKind::DeletedHere);
-    wait_for("the file of the application", || !is_hidden());
+    assert!(is_hidden() && row() == RowState::OnlyHere, "the name stays hidden");
 
     // Its deletion can be missing in the history, as that is short.
-    let made =
-        Conflict { path: "never there.sync-conflict-20260102-030405-ABCDEFG".into(), ..copy };
-    running.shared.state().history.conflicts.insert(made.clone(), String::new());
+    let made = Conflict {
+        path: "never there.sync-conflict-20260102-030405-ABCDEFG".into(),
+        ..copy.clone()
+    };
+    running.shared.state().history.conflicts.insert(made.clone());
     assert_eq!(row(), RowState::Conflict);
     let read = Command::ReadConflict { copy: made };
     let Reply::Conflict { versions, .. } = replied(&running, read) else { panic!() };

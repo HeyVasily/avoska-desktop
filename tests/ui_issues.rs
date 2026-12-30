@@ -268,6 +268,18 @@ fn a_conflict_without_its_copy_is_over() {
     assert_eq!(test.data().get_message(), "The conflict copy is not there any more.");
     assert!(!test.shows("Two versions"));
     assert!(!test.shared.is_tray_new(), "the tray knows it");
+
+    // The same when the dialog was closed before the answer.
+    test.data().set_message("".into());
+    test.add(&[change(2, "RemoteChangeDetected", "modified", TWO, "PCPCPC7")]);
+    test.click("Details");
+    test.key(Key::Escape);
+    test.shared.state().history.conflicts.clear();
+    assert!(test.shows("Two versions"));
+    let versions = Versions { file: version(1), copy: None };
+    test.ui.on_reply(Reply::Conflict { copy: copy(TWO), versions: Ok(versions) });
+    assert!(!test.shows("Two versions") && test.find("Details").is_none());
+    assert_eq!(test.data().get_message(), "");
 }
 
 #[test]
@@ -284,10 +296,16 @@ fn a_late_failure_waits_for_the_end_of_another_dialog() {
     test.click("Settings");
     test.ui.on_reply(Reply::FolderChecked(failed("one")));
     test.ui.on_reply(Reply::Paused(failed("two")));
+    test.ui.on_notice(Notice::NotSaved(Problem::new(Msg::StillFailing, "and two")));
     assert_eq!((test.dialog(), test.data().get_message().as_str()), (DialogKind::Settings, ""));
     test.key(Key::Escape);
     let message = test.data().get_message();
-    assert!(message.contains(": one\n") && message.ends_with(": two"), "{message}");
+    assert!(
+        message.contains(": one\n")
+            && message.contains(": two\n")
+            && message.ends_with(": and two"),
+        "{message}"
+    );
 
     // It is shown only once, and at once when there is no dialog.
     ask_and_go();
@@ -395,7 +413,7 @@ fn a_problem_that_is_over_closes_its_dialog() {
 fn settings(autostart: bool, receive: i64, send: i64) -> Settings {
     let limits =
         Limits { max_recv_kbps: receive, max_send_kbps: send, limit_bandwidth_in_lan: false };
-    Settings { autostart: Ok(autostart), limits: Some(limits) }
+    Settings { autostart: Ok(autostart), notifications: true, limits: Some(limits) }
 }
 
 const AT_LOGIN: &str = "Start in the tray when I log in";
@@ -424,8 +442,8 @@ impl Test {
         }
     }
 
-    fn saved(&self, settings: Settings, saved: SettingsChange, problem: Option<Problem>) {
-        self.ui.on_reply(Reply::SettingsChanged { settings, saved, problem });
+    fn saved(&self, settings: Settings, problem: Option<Problem>) {
+        self.ui.on_reply(Reply::SettingsChanged { settings, problem });
     }
 
     fn is_on(&self, label: &str) -> bool {
@@ -463,7 +481,7 @@ fn settings_count_after_save() {
         limits: LimitChange { receive: Some(512), send: None },
     };
     assert_eq!(test.save(), expected);
-    test.saved(settings(false, 512, 78), expected, None);
+    test.saved(settings(false, 512, 78), None);
     assert_eq!(test.dialog(), DialogKind::None);
 
     let dialog = test.open_settings();
@@ -481,7 +499,8 @@ fn an_answer_to_an_earlier_dialog_fills_nothing() {
     let second = test.open_settings();
     for number in [first, 0] {
         test.answer(number, settings(true, 1, 1));
-        let failed = Settings { autostart: Err(Msg::System.into()), limits: None };
+        let failed =
+            Settings { autostart: Err(Msg::System.into()), notifications: false, limits: None };
         test.answer(number, failed);
         assert_eq!(test.element(AT_LOGIN).accessible_enabled(), Some(false));
         assert_eq!((test.value("Sending").as_str(), test.data().get_message().as_str()), ("", ""));
@@ -498,52 +517,50 @@ fn after_a_failure_only_the_rest_is_saved() {
     test.answer(dialog, settings(false, 0, 77));
     test.click(AT_LOGIN);
     test.click("Show notifications");
-    test.element("Receiving").set_accessible_value("512");
+    test.element("Receiving").set_accessible_value("00512");
     let limits = LimitChange { receive: Some(512), send: None };
-    let all = SettingsChange { autostart: Some(true), notifications: Some(false), limits };
-    let problem = || Some(Problem::new(Msg::System, "full"));
-    let is_edited = || {
+    let mut left = SettingsChange { autostart: Some(true), notifications: Some(false), limits };
+    let failed = |settings: Settings| {
+        test.saved(settings, Some(Problem::new(Msg::System, "full")));
         assert_eq!(test.dialog(), DialogKind::Settings);
         assert!(test.data().get_message().contains("full"));
         assert!(test.is_on(AT_LOGIN) && !test.is_on("Show notifications"));
-        assert_eq!(test.value("Receiving"), "512");
+        assert_eq!(test.value("Receiving"), "00512");
     };
     // The first step has failed, so all is left.
-    assert_eq!(test.save(), all);
-    test.saved(settings(false, 0, 77), SettingsChange::default(), problem());
-    is_edited();
-    assert_eq!(test.save(), all);
+    assert_eq!(test.save(), left);
+    failed(settings(false, 0, 77));
+    assert_eq!(test.save(), left);
     // The second one. Meanwhile the other limit was changed somewhere else.
-    let mut left = all.clone();
-    let saved = SettingsChange { limits: std::mem::take(&mut left.limits), ..Default::default() };
-    test.saved(settings(false, 512, 5), saved.clone(), problem());
-    is_edited();
+    failed(settings(false, 512, 5));
     assert_eq!(test.value("Sending"), "5");
+    left.limits = LimitChange::default();
     assert_eq!(test.save(), left);
     // The third one, when Syncthing does not answer any more.
-    test.shared.state().muted = true;
-    let saved = SettingsChange { notifications: left.notifications.take(), ..Default::default() };
-    test.saved(Settings { autostart: Ok(false), limits: None }, saved, problem());
-    is_edited();
+    failed(Settings { autostart: Ok(false), notifications: false, limits: None });
+    left.notifications = None;
     assert_eq!(test.save(), left);
-    test.saved(settings(true, 512, 5), left, None);
+    test.saved(settings(true, 512, 5), None);
     assert_eq!(test.dialog(), DialogKind::None);
 }
 
 #[test]
-fn a_saved_limit_is_not_sent_again_without_an_answer() {
+fn a_dialog_opened_during_a_save_shows_what_was_saved() {
     let test = open();
     let dialog = test.open_settings();
     test.answer(dialog, settings(false, 0, 77));
     test.click("Show notifications");
-    test.element("Receiving").set_accessible_value(" 512 ");
-    let limits = LimitChange { receive: Some(512), send: None };
-    let change = test.save();
-    assert_eq!(change.limits, limits);
-    let unknown = Settings { autostart: Ok(false), limits: None };
-    let saved = SettingsChange { limits, ..Default::default() };
-    test.saved(unknown, saved, Some(Msg::LocalFile.into()));
-    assert_eq!(test.save(), SettingsChange { notifications: Some(false), ..Default::default() });
+    test.save();
+    test.key(Key::Escape);
+    let dialog = test.open_settings();
+    assert!(test.is_on("Show notifications"), "not saved yet");
+    let now = Settings { notifications: false, ..settings(false, 0, 77) };
+    test.saved(now.clone(), None);
+    test.answer(dialog, now);
+    assert!(!test.is_on("Show notifications"));
+    test.click("Save");
+    assert_eq!(test.dialog(), DialogKind::None);
+    assert!(test.commands().is_empty());
 }
 
 #[test]
@@ -552,7 +569,7 @@ fn settings_of_this_application_need_no_syncthing() {
     test.shared.state().conn = ConnState::NotRunning;
     test.ui.refresh();
     let dialog = test.open_settings();
-    test.answer(dialog, Settings { autostart: Ok(false), limits: None });
+    test.answer(dialog, Settings { autostart: Ok(false), notifications: true, limits: None });
     assert_eq!(test.element("Receiving").accessible_enabled(), Some(false));
     test.click("Show notifications");
     assert_eq!(test.save(), SettingsChange { notifications: Some(false), ..Default::default() });

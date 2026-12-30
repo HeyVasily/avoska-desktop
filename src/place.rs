@@ -72,16 +72,24 @@ pub fn has_files(directory: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
-/// Whether the marker in the directory names the folder with this ID. Syncthing keeps the name in a
-/// small text; markers of older versions have none.
+/// Whether the marker in the directory names the folder with this ID and no other one. Syncthing keeps
+/// the name in a small text; markers of older versions have none.
 pub fn has_marker(directory: &Path, marker: &str, folder: &str) -> bool {
-    let Ok(entries) = directory.join(marker).read_dir() else { return false };
-    let mut names = entries.flatten().filter_map(|it| folder_in(&it)).peekable();
+    let marker = directory.join(marker);
+    // The files of a link are somewhere else.
+    if !marker.symlink_metadata().is_ok_and(|it| it.is_dir()) {
+        return false;
+    }
+    let Ok(entries) = marker.read_dir() else { return false };
+    let texts: Vec<_> = entries.flatten().filter_map(|it| marker_text(&it)).collect();
+    let names =
+        texts.iter().flat_map(|it| it.lines()).filter_map(|it| it.strip_prefix("folderID: "));
+    let mut names = names.peekable();
     names.peek().is_some() && names.all(|it| it == folder)
 }
 
-/// The folder that the text of a marker names. Anybody can have put something else there.
-fn folder_in(entry: &DirEntry) -> Option<String> {
+/// The text in a marker that names its folder. Anybody can have put something else there.
+fn marker_text(entry: &DirEntry) -> Option<String> {
     const LONGEST: u64 = 4096;
     let name = entry.file_name().into_string().ok()?;
     let is_text = name.starts_with("syncthing-folder-") && name.ends_with(".txt");
@@ -90,8 +98,8 @@ fn folder_in(entry: &DirEntry) -> Option<String> {
         return None;
     }
     let mut text = String::new();
-    File::open(entry.path()).ok()?.take(LONGEST).read_to_string(&mut text).ok()?;
-    text.lines().find_map(|it| it.strip_prefix("folderID: ")).map(str::to_owned)
+    File::open(entry.path()).ok()?.take(LONGEST + 1).read_to_string(&mut text).ok()?;
+    (text.len() as u64 <= LONGEST).then_some(text)
 }
 
 #[cfg(test)]
@@ -112,8 +120,10 @@ mod tests {
         let text = "# Text\n\nfolderID: a\n";
         std::fs::write(marker.join("notes.txt"), text).unwrap();
         let name = marker.join("syncthing-folder-1a2b3c.txt");
-        std::fs::write(&name, "x".repeat(5000) + text).unwrap();
+        std::fs::write(&name, "folderID: a\n".to_owned() + &"x".repeat(4096)).unwrap();
         assert!(!has("a"), "too long");
+        std::fs::write(&name, text.to_owned() + "folderID: b\n").unwrap();
+        assert!(!has("a") && !has("b"), "two names in one text");
         std::fs::remove_file(&name).unwrap();
         #[cfg(unix)]
         {
@@ -127,6 +137,11 @@ mod tests {
         }
         std::fs::write(&name, text).unwrap();
         assert!(has("a") && !has("b"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&marker, dir.path().join("link")).unwrap();
+            assert!(!has_marker(dir.path(), "link", "a"), "a link to a marker");
+        }
         std::fs::write(marker.join("syncthing-folder-4d5e6f.txt"), "folderID: b\n").unwrap();
         assert!(!has("a") && !has("b"), "two folders");
     }

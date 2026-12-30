@@ -337,8 +337,9 @@ def about_and_autostart(test):
     """The switch, also when the system or the user of the system has switched it off."""
     one = test.syncthing()
     app, mcp = test.mcp_app(one)
-    app.wait("autostart", on=False)
+    mark = app.mark()
     mcp.open_dialog(app, "Settings", "Settings")
+    app.wait("autostart", mark, on=False)
     mcp.find("#MadeWithSlint")
     mcp.screenshot(test.output / f"{test.name}-about.png")
     mark = app.mark()
@@ -350,16 +351,6 @@ def about_and_autostart(test):
         entry = autostart_entry(test.desktop)
         for part in ("avoska-desktop", "--hidden", "--syncthing-home", str(one.home), "--instance"):
             assert part in entry, f"{part}: {entry}"
-        # The program was moved, and the user has added something.
-        added = "X-GNOME-Autostart-Delay=9\n" if on_linux(test.desktop.kind) else ""
-        old = re.sub(r"""([\\/])(?=avoska-desktop(\.exe)?["<])""", r"\1gone\1", entry)
-        assert old != entry
-        app.stop()
-        write_autostart_entry(test.desktop, old + added)
-        before = approval()
-        app, mcp = test.mcp_app(one)
-        app.wait("autostart", on=True)
-        assert (autostart_entry(test.desktop), approval()) == (entry + added, before)
         app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=False)
         assert not autostart_entry(test.desktop)
         # LaunchAgents have no such switch.
@@ -369,7 +360,12 @@ def about_and_autostart(test):
             switch_off(test.desktop)
             before = autostart_entry(test.desktop), approval()
             app, mcp = test.mcp_app(one)
-            app.wait("autostart", on=False)
+            mark = app.mark()
+            mcp.open_dialog(app, "Settings", "Settings")
+            app.wait("autostart", mark, on=False)
+            mark = app.mark()
+            mcp.click("Cancel")
+            app.wait("dialog", mark, kind="None")
             assert (autostart_entry(test.desktop), approval()) == before, "the choice of the system was changed"
             app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=True)
             assert (approval() or b"\2")[0] == 2, approval()
@@ -394,15 +390,6 @@ def autostart_entry(desktop):
 def autostart_file(desktop):
     return Path(desktop.home.name) / (f"Library/LaunchAgents/{ENTRY}.plist" if sys.platform == "darwin"
                                       else f".config/autostart/{ENTRY}.desktop")
-
-
-def write_autostart_entry(desktop, text):
-    if sys.platform == "win32":
-        import winreg
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN) as key:
-            winreg.SetValueEx(key, ENTRY, 0, winreg.REG_SZ, text)
-    else:
-        autostart_file(desktop).write_text(text, encoding="utf-8")
 
 
 def registry_value(path):
@@ -437,7 +424,8 @@ def forget_autostart():
 
 def switched_off_by(line):
     def switch_off(desktop):
-        write_autostart_entry(desktop, autostart_entry(desktop) + line + "\n")
+        with autostart_file(desktop).open("a", encoding="utf-8") as entry:
+            entry.write(line + "\n")
     return switch_off
 
 
@@ -935,6 +923,8 @@ def login(test):
         subprocess.run(["gio", "launch", str(entry)], env=desktop.env | {"AVOSKA_LANGUAGE": "en"}, check=True, timeout=20,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         process, = wait_for("the application", started)
+        options = ["--hidden", "--syncthing-home", str(one.home), "--instance", "e2e"]
+        assert process.cmdline()[1:] == options, process.cmdline()
         time.sleep(3)
         assert not desktop.window(None) and not desktop.is_minimized()
     finally:

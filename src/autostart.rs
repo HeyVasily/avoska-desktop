@@ -19,8 +19,7 @@ use macos as system;
 use windows as system;
 
 use std::io;
-use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// What this instance was started with and the one that starts at login needs too.
 #[derive(Debug, Clone, Default)]
@@ -58,12 +57,6 @@ impl Login {
             system::switch_off(&self.name())
         }
     }
-
-    /// The program may have been moved since the entry was written. All else in the entry stays as it
-    /// is, and one that is off is not touched.
-    pub fn update(&self) -> io::Result<()> {
-        system::update(&self.name(), &program()?)
-    }
 }
 
 fn program() -> io::Result<String> {
@@ -75,47 +68,27 @@ fn text(path: PathBuf) -> io::Result<String> {
     path.into_os_string().into_string().map_err(|_| io::ErrorKind::InvalidFilename.into())
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn line(command: &[String], quoted: fn(&str) -> String) -> String {
-    let is_plain = |it: &str| it.bytes().all(|it| it.is_ascii_alphanumeric() || it == b'-');
+    let is_plain =
+        |it: &str| !it.is_empty() && it.bytes().all(|it| it.is_ascii_alphanumeric() || it == b'-');
     let parts = command.iter().map(|it| if is_plain(it) { it.clone() } else { quoted(it) });
     parts.collect::<Vec<_>>().join(" ")
 }
 
-/// The entry with the program in its new place, or None when there is nothing to change. `old` is the
-/// program in the entry and where it is in the text. The user can have put another one there that
-/// starts this one, such as `env`.
-fn moved(
-    entry: &str,
-    (old, at): (String, Range<usize>),
-    program: &str,
-    quoted: fn(&str) -> String,
-) -> Option<String> {
-    let (old, new) = (Path::new(&old), Path::new(program));
-    let is_ours = old.is_absolute() && (old.file_name() == new.file_name() || !old.exists());
-    (old != new && is_ours)
-        .then(|| format!("{}{}{}", &entry[..at.start], quoted(program), &entry[at.end..]))
-}
-
 /// Never leaves half of a file behind.
 #[cfg(any(unix, test))]
-fn write(path: &Path, content: &[u8]) -> io::Result<()> {
+fn write(path: &std::path::Path, content: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(path.parent().unwrap_or(path))?;
     let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, content)?;
+    // One that was left behind can be a link.
+    remove(&temporary)?;
+    io::Write::write_all(&mut std::fs::File::create_new(&temporary)?, content)?;
     std::fs::rename(temporary, path)
 }
 
-/// None when there is no such file.
 #[cfg(any(unix, test))]
-fn read(path: &Path) -> io::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        text => text.map(Some),
-    }
-}
-
-#[cfg(any(unix, test))]
-fn remove(path: &Path) -> io::Result<()> {
+fn remove(path: &std::path::Path) -> io::Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         done => done,
@@ -146,20 +119,27 @@ mod tests {
     }
 
     #[test]
-    fn another_program_in_the_entry_stays() {
+    fn an_empty_argument_is_still_one() {
+        let command = ["--instance", "", "a-1", "b c"].map(str::to_owned);
+        assert_eq!(line(&command, |it| format!("<{it}>")), "--instance <> a-1 <b c>");
+    }
+
+    #[test]
+    fn what_was_left_behind_is_not_written_to() {
         let dir = tempfile::tempdir().unwrap();
-        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
-        std::fs::write(path("other"), "").unwrap();
-        std::fs::create_dir(path("old")).unwrap();
-        std::fs::write(path("old/app"), "").unwrap();
-        let new = path("app");
-        let moved = |old: String| moved("<x> y", (old, 0..3), &new, str::to_owned);
-        // There is still a copy in the old place, or the old name is gone.
-        for old in ["old/app", "gone"] {
-            assert_eq!(moved(path(old)), Some(format!("{new} y")), "{old}");
+        let (entry, temporary) = (dir.path().join("a.entry"), dir.path().join("a.tmp"));
+        std::fs::write(&temporary, "half of it").unwrap();
+        write(&entry, b"one").unwrap();
+        assert_eq!(std::fs::read(&entry).unwrap(), b"one");
+        #[cfg(unix)]
+        {
+            let other = dir.path().join("other");
+            std::fs::write(&other, "of the user").unwrap();
+            std::os::unix::fs::symlink(&other, &temporary).unwrap();
+            write(&entry, b"two").unwrap();
+            assert!(entry.symlink_metadata().unwrap().is_file());
+            assert_eq!(std::fs::read(&other).unwrap(), b"of the user");
         }
-        for old in [path("other"), "env".into(), String::new(), new.clone()] {
-            assert_eq!(moved(old.clone()), None, "{old}");
-        }
+        assert!(!temporary.exists());
     }
 }

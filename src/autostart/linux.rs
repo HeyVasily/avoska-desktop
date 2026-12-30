@@ -1,8 +1,7 @@
 //! A desktop entry in the autostart directory of the user, as the XDG autostart specification has it.
 
-use super::{line, moved, read, remove, write};
+use super::{line, remove, write};
 use std::io;
-use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::str::Chars;
@@ -40,7 +39,10 @@ impl Entry {
     }
 
     fn is_on(&self) -> io::Result<bool> {
-        Ok(read(&self.file)?.is_some_and(|text| starts(&text, &self.desktop)))
+        match std::fs::read_to_string(&self.file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            text => Ok(starts(&text?, &self.desktop)),
+        }
     }
 
     fn write(&self, command: &[String]) -> io::Result<()> {
@@ -57,12 +59,6 @@ impl Entry {
         remove(&self.file)?;
         remove(&self.icon)
     }
-
-    fn update(&self, new: &str) -> io::Result<()> {
-        let text = read(&self.file)?.filter(|it| starts(it, &self.desktop)).unwrap_or_default();
-        let changed = program(&text).and_then(|old| moved(&text, old, new, quoted));
-        changed.map_or(Ok(()), |it| write(&self.file, it.as_bytes()))
-    }
 }
 
 pub fn is_on(name: &str) -> io::Result<bool> {
@@ -75,10 +71,6 @@ pub fn switch_on(name: &str, command: &[String]) -> io::Result<()> {
 
 pub fn switch_off(name: &str) -> io::Result<()> {
     Entry::new(name)?.remove()
-}
-
-pub fn update(name: &str, program: &str) -> io::Result<()> {
-    Entry::new(name)?.update(program)
 }
 
 /// Whether this desktop starts the entry. The desktops switch one off in two ways: the specification has
@@ -95,7 +87,7 @@ fn starts(text: &str, desktop: &str) -> bool {
         "TryExec" => !is_installed(value),
         _ => key.starts_with("X-") && key.ends_with("-Autostart-enabled") && value == "false",
     });
-    !is_off && program(text).is_some()
+    !is_off && keys(text).any(|(key, value)| key == "Exec" && !value.is_empty())
 }
 
 /// Whether there is such a program, by its path or in the directories for programs.
@@ -128,24 +120,6 @@ fn next_char(chars: &mut Chars) -> Option<char> {
             other => other,
         }),
         other => Some(other),
-    }
-}
-
-/// The program in `Exec` and where it is in the text, with its quotes.
-fn program(text: &str) -> Option<(String, Range<usize>)> {
-    let value = keys(text).find(|it| it.0 == "Exec")?.1;
-    let start = value.as_ptr().addr() - text.as_ptr().addr();
-    let (mut program, mut is_quoted) = (String::new(), false);
-    let mut chars = value.chars();
-    loop {
-        let end = start + value.len() - chars.as_str().len();
-        match next_char(&mut chars) {
-            Some('"') => is_quoted = !is_quoted,
-            Some('\\') if is_quoted => program.extend(next_char(&mut chars)),
-            Some('%') => program.extend(next_char(&mut chars)),
-            Some(char) if is_quoted || !char.is_whitespace() => program.push(char),
-            _ => return Some((program, start..end)),
-        }
     }
 }
 
@@ -197,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_that_is_off_is_not_touched() {
+    fn an_entry_can_be_switched_off_in_many_ways() {
         let dir = tempfile::tempdir().unwrap();
         let entry = entry(dir.path());
         for line in [
@@ -212,8 +186,6 @@ mod tests {
             let text = std::fs::read_to_string(&entry.file).unwrap() + line + "\n";
             std::fs::write(&entry.file, &text).unwrap();
             assert!(!entry.is_on().unwrap(), "{line}");
-            entry.update("/new/app").unwrap();
-            assert_eq!(std::fs::read_to_string(&entry.file).unwrap(), text);
             // Only the user of this application switches it on again.
             entry.write(&command("/new/app")).unwrap();
             assert!(entry.is_on().unwrap());
@@ -221,39 +193,16 @@ mod tests {
     }
 
     #[test]
-    fn only_the_program_changes_after_a_move() {
-        let dir = tempfile::tempdir().unwrap();
-        let entry = entry(dir.path());
-        entry.update("/new/app").unwrap();
-        assert!(!entry.file.exists());
-        entry.write(&command("/old/my \"$app\\")).unwrap();
-        let text = |program: &str| {
-            format!(
-                "# mine\n[Desktop Entry]\r\nOnlyShowIn=GNOME;\nNotShowIn=KDE;\nTryExec=sh\n\
-                 X-GNOME-Autostart-Delay=9\nExec = {program}  --hidden \"a b\" %%  \nHidden=false\n\
-                 [Desktop Action x]\nExec=/old/app\n"
-            )
-        };
-        let old = quoted("/old/my \"$app\\ 5%");
-        for old in [old.as_str(), "/old/app"] {
-            std::fs::write(&entry.file, text(old)).unwrap();
-            entry.update("/new/the app").unwrap();
-            let now = std::fs::read_to_string(&entry.file).unwrap();
-            assert_eq!(now, text("\"/new/the app\""), "{old}");
-        }
-        // Nothing is written when it is the same program.
-        let same = text("/new/app");
-        std::fs::write(&entry.file, &same).unwrap();
-        entry.update("/new/app").unwrap();
-        assert_eq!(std::fs::read_to_string(&entry.file).unwrap(), same);
-    }
-
-    #[test]
     fn keys_of_other_groups_say_nothing() {
         let starts = |text| starts(text, "GNOME");
         assert!(starts("[Desktop Entry]\nExec=a\n[Desktop Action x]\nHidden=true\n"));
         assert!(starts("# Hidden=true\n[Desktop Entry]\nHidden=false\nExec=a\n"));
-        assert!(!starts("[Desktop Entry]\nName=a\n") && !starts("") && !starts("Exec=a"));
+        assert!(
+            !starts("[Desktop Entry]\nExec=\n")
+                && !starts("[Desktop Entry]\nName=a\n")
+                && !starts("")
+                && !starts("Exec=a")
+        );
     }
 
     #[test]

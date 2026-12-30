@@ -110,8 +110,6 @@ pub enum Command {
     CheckFolder {
         folder: FolderRef,
     },
-    /// Corrects the entry for the start at login, if there is one.
-    UpdateAutostart,
     ReadSettings {
         /// The number of the dialog that asks.
         dialog: u64,
@@ -135,10 +133,11 @@ pub struct SettingsChange {
     pub limits: LimitChange,
 }
 
-/// The settings that are not in the state.
+/// The settings that are in effect.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub autostart: Result<bool, Problem>,
+    pub notifications: bool,
     /// None when Syncthing did not answer.
     pub limits: Option<Limits>,
 }
@@ -208,14 +207,12 @@ pub enum Reply {
     },
     FolderChecked(Result<(), Problem>),
     Settings {
-        /// Zero when no dialog has asked.
+        /// The number of the dialog that has asked.
         dialog: u64,
         settings: Settings,
     },
     SettingsChanged {
         settings: Settings,
-        /// What was changed before the problem, or all.
-        saved: SettingsChange,
         problem: Option<Problem>,
     },
 }
@@ -336,20 +333,13 @@ pub fn run(shared: Arc<Shared>, login: &Login, commands: Receiver<Command>, repl
                 let done = session(&shared).and_then(|it| edit::check_folder(&it, &folder));
                 reply(Reply::FolderChecked(done));
             }
-            Command::UpdateAutostart => {
-                if let Err(error) = login.update() {
-                    eprintln!("cannot update the entry for the start at login: {error}");
-                }
-                reply(Reply::Settings { dialog: 0, settings: settings(&shared, login) });
-            }
             Command::ReadSettings { dialog } => {
                 reply(Reply::Settings { dialog, settings: settings(&shared, login) });
             }
             Command::ChangeSettings { syncthing, change } => {
-                let mut saved = SettingsChange::default();
-                let done = change_settings(&shared, login, &syncthing, &change, &mut saved);
+                let done = change_settings(&shared, login, &syncthing, &change);
                 let settings = settings(&shared, login);
-                reply(Reply::SettingsChanged { settings, saved, problem: done.err() });
+                reply(Reply::SettingsChanged { settings, problem: done.err() });
             }
             Command::Notify { title, text } => shell::notify(title, text),
         }
@@ -359,6 +349,7 @@ pub fn run(shared: Arc<Shared>, login: &Login, commands: Receiver<Command>, repl
 fn settings(shared: &Shared, login: &Login) -> Settings {
     Settings {
         autostart: login.is_on().map_err(system),
+        notifications: !shared.state().muted,
         limits: shared.client().and_then(|it| it.limits().ok()),
     }
 }
@@ -369,19 +360,15 @@ fn change_settings(
     login: &Login,
     syncthing: &str,
     change: &SettingsChange,
-    saved: &mut SettingsChange,
 ) -> Result<(), Problem> {
     if change.limits != LimitChange::default() {
         edit::set_limits(&session(shared)?, syncthing, &change.limits)?;
-        saved.limits = change.limits.clone();
     }
     if let Some(on) = change.notifications {
         edit::set_notifications(shared, on)?;
-        saved.notifications = Some(on);
     }
     if let Some(on) = change.autostart {
         login.switch(on).map_err(system)?;
-        saved.autostart = Some(on);
     }
     Ok(())
 }

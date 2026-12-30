@@ -21,16 +21,21 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 #[derive(Default)]
 pub struct Shown {
     autostart: Option<bool>,
-    /// The texts of the two limits: receiving and sending.
-    limits: Option<[SharedString; 2]>,
+    notifications: Option<bool>,
+    /// Receiving and sending.
+    limits: Option<[i64; 2]>,
 }
 
-/// None when the text is the one that was shown.
-fn changed_limit(text: &SharedString, shown: &SharedString) -> Result<Option<u32>, Msg> {
-    let digits = text.trim();
-    if digits == shown.as_str() {
+fn is_limit(text: &str, limit: i64) -> bool {
+    text.trim().parse() == Ok(limit)
+}
+
+/// None when it is the limit in effect or that one is not known.
+fn changed_limit(text: &str, shown: Option<i64>) -> Result<Option<u32>, Msg> {
+    if shown.is_none_or(|it| is_limit(text, it)) {
         return Ok(None);
     }
+    let digits = text.trim();
     let is_number = !digits.is_empty() && digits.bytes().all(|it| it.is_ascii_digit());
     let limit = digits.parse().ok().filter(|it| is_number && *it <= MOST);
     limit.map(Some).ok_or(Msg::NotALimit)
@@ -38,11 +43,12 @@ fn changed_limit(text: &SharedString, shown: &SharedString) -> Result<Option<u32
 
 impl Ui {
     pub fn fill_settings(&self) {
-        self.settings.take();
+        let on = !self.shared.state().muted;
+        self.settings.replace(Shown { notifications: Some(on), ..Default::default() });
         let data = self.data();
         data.set_autostart_known(false);
         data.set_start_at_login(false);
-        data.set_show_notifications(!self.shared.state().muted);
+        data.set_show_notifications(on);
         data.set_limits_known(false);
         data.set_limit_in("".into());
         data.set_limit_out("".into());
@@ -51,8 +57,10 @@ impl Ui {
 
     /// Reads the settings for the open dialog.
     pub fn read_settings(&self) {
-        let dialog = self.dialog.borrow().as_ref().map_or(0, |it| it.number);
-        self.send(Command::ReadSettings { dialog });
+        let number = self.dialog.borrow().as_ref().map(|it| it.number);
+        if let Some(dialog) = number {
+            self.send(Command::ReadSettings { dialog });
+        }
     }
 
     pub fn settings_read(&self, dialog: u64, settings: &Settings) {
@@ -76,15 +84,21 @@ impl Ui {
             shown.autostart = Some(on);
             data.set_autostart_known(true);
         }
+        let on = settings.notifications;
+        if shown.notifications.replace(on).is_none_or(|it| it == data.get_show_notifications()) {
+            data.set_show_notifications(on);
+        }
         if let Some(limits) = settings.limits {
             let now = [limits.max_recv_kbps, limits.max_send_kbps];
-            let now = now.map(|it| SharedString::from(it.to_string()));
-            let before = shown.limits.replace(now.clone()).unwrap_or_default();
-            if data.get_limit_in().trim() == before[0].as_str() {
-                data.set_limit_in(now[0].clone());
+            let before = shown.limits.replace(now);
+            let is_same = |text: SharedString, at: usize| {
+                before.is_none_or(|before| is_limit(&text, before[at]))
+            };
+            if is_same(data.get_limit_in(), 0) {
+                data.set_limit_in(now[0].to_string().into());
             }
-            if data.get_limit_out().trim() == before[1].as_str() {
-                data.set_limit_out(now[1].clone());
+            if is_same(data.get_limit_out(), 1) {
+                data.set_limit_out(now[1].to_string().into());
             }
             data.set_limits_in_lan(limits.limit_bandwidth_in_lan);
             data.set_limits_known(true);
@@ -97,17 +111,18 @@ impl Ui {
             return;
         }
         let shown = self.settings.borrow();
-        // They are only known together.
-        let [receive, send] = shown.limits.clone().unwrap_or_default();
-        let receive = changed_limit(&data.get_limit_in(), &receive);
-        let send = changed_limit(&data.get_limit_out(), &send);
+        let receive = changed_limit(&data.get_limit_in(), shown.limits.map(|it| it[0]));
+        let send = changed_limit(&data.get_limit_out(), shown.limits.map(|it| it[1]));
         let (Ok(receive), Ok(send)) = (receive, send) else {
             return self.show_problem(&Msg::NotALimit.into());
         };
         let (at_login, notifications) = (data.get_start_at_login(), data.get_show_notifications());
         let change = SettingsChange {
-            autostart: shown.autostart.filter(|it| *it != at_login).map(|_| at_login),
-            notifications: (notifications == self.shared.state().muted).then_some(notifications),
+            autostart: shown.autostart.is_some_and(|it| it != at_login).then_some(at_login),
+            notifications: shown
+                .notifications
+                .is_some_and(|it| it != notifications)
+                .then_some(notifications),
             limits: LimitChange { receive, send },
         };
         drop(shown);
@@ -120,32 +135,13 @@ impl Ui {
         self.send(Command::ChangeSettings { syncthing: self.seen_syncthing(), change });
     }
 
-    pub fn settings_changed(
-        &self,
-        settings: &Settings,
-        saved: &SettingsChange,
-        problem: Option<Problem>,
-    ) {
+    pub fn settings_changed(&self, settings: &Settings, problem: Option<Problem>) {
         statelog::log("settings", || json!({ "ok": problem.is_none() }));
         log_autostart(settings);
         if self.asked.get().is_some_and(|asked| self.is_number(asked)) {
-            self.count_as_saved(saved);
             self.show_settings(settings);
         }
         self.answered(problem.map_or(Ok(None), Err), Self::close_dialog);
-    }
-
-    /// What was saved is in effect, also when it could not be read again.
-    fn count_as_saved(&self, saved: &SettingsChange) {
-        let mut shown = self.settings.borrow_mut();
-        shown.autostart = saved.autostart.or(shown.autostart);
-        if let Some([receive, send]) = &mut shown.limits {
-            for (shown, saved) in [(receive, saved.limits.receive), (send, saved.limits.send)] {
-                if let Some(limit) = saved {
-                    *shown = limit.to_string().into();
-                }
-            }
-        }
     }
 }
 
@@ -161,10 +157,12 @@ mod tests {
 
     #[test]
     fn a_limit_is_a_whole_number() {
-        let read = |text: &str| changed_limit(&text.into(), &"-1".into());
+        let read = |text: &str| changed_limit(text, Some(-1));
         assert_eq!((read("0"), read(" 9999999 ")), (Ok(Some(0)), Ok(Some(MOST))));
         // Whatever Syncthing has, nobody has to correct it to save something else.
         assert_eq!(read("-1"), Ok(None));
+        assert_eq!(changed_limit(" 00512", Some(512)), Ok(None));
+        assert_eq!(changed_limit("", None), Ok(None), "not known");
         for text in ["", " ", "-2", "+2", "1.5", "10000000", "99999999999", "1 000", "ten"] {
             assert_eq!(read(text), Err(Msg::NotALimit), "{text}");
         }

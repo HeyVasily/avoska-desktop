@@ -400,7 +400,7 @@ impl Ui {
             Notice::Unreachable(problem) => {
                 self.notify(self.strings().invoke_unreachable_title(), self.text(&problem));
             }
-            Notice::NotSaved(problem) if self.shared.is_visible() => self.show_problem(&problem),
+            Notice::NotSaved(problem) if self.shared.is_visible() => self.show_later(&problem),
             Notice::NotSaved(problem) => self.notify("Avoska".into(), self.text(&problem)),
         }
     }
@@ -520,8 +520,8 @@ impl Ui {
             Reply::Failures { folder, items } => self.failures_read(&folder, items),
             Reply::FolderChecked(done) => self.folder_checked(done),
             Reply::Settings { dialog, settings } => self.settings_read(dialog, &settings),
-            Reply::SettingsChanged { settings, saved, problem } => {
-                self.settings_changed(&settings, &saved, problem);
+            Reply::SettingsChanged { settings, problem } => {
+                self.settings_changed(&settings, problem);
             }
         }
     }

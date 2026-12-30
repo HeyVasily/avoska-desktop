@@ -36,7 +36,7 @@ fn version(path: &str, answer: Option<&Option<types::FileVersion>>) -> FileVersi
 /// Whether there is still something to say in the dialog.
 pub fn has_issue(state: &AppState, dialog: &Dialog) -> bool {
     match &dialog.conflict {
-        Some(copy) => state.history.conflicts.contains_key(copy),
+        Some(copy) => state.history.conflicts.contains(copy),
         None => state.folders.get(&dialog.subject).is_some_and(|it| it.is_failing() && !it.paused),
     }
 }
@@ -74,7 +74,7 @@ impl Ui {
     pub fn count_conflicts(&self) {
         let Some(dialog) = &mut *self.dialog.borrow_mut() else { return };
         let state = self.shared.state();
-        dialog.others.retain(|it| state.history.conflicts.contains_key(it));
+        dialog.others.retain(|it| state.history.conflicts.contains(it));
         let data = self.data();
         data.set_other_conflicts(dialog.others.len().try_into().unwrap_or(i32::MAX));
         if dialog.others.is_empty() {
@@ -93,14 +93,19 @@ impl Ui {
         self.follow_tray();
         let is_shown =
             self.dialog.borrow().as_ref().is_some_and(|it| it.conflict.as_ref() == Some(copy));
+        if versions.as_ref().is_ok_and(|it| it.copy.is_none()) {
+            if is_shown {
+                self.close_with(Msg::CopyGone);
+            }
+            if self.shared.is_visible() {
+                self.refresh();
+            }
+            return;
+        }
         if !is_shown {
             return;
         }
         match versions {
-            Ok(Versions { copy: None, .. }) => {
-                self.close_with(Msg::CopyGone);
-                self.refresh();
-            }
             Ok(versions) => self.show_versions(copy, Some(&versions)),
             Err(problem) => self.show_problem(&problem),
         }

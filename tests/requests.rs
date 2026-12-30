@@ -82,7 +82,15 @@ fn answer(
     } else if is_file {
         config["no file"].as_str().unwrap().to_owned()
     } else if target == "GET /rest/config/options" {
-        json!({ "maxRecvKbps": 0, "maxSendKbps": 0, "limitBandwidthInLan": false }).to_string()
+        let mut options =
+            json!({ "maxRecvKbps": 0, "maxSendKbps": 0, "limitBandwidthInLan": false });
+        for (key, value) in config["options"].as_object().into_iter().flatten() {
+            options[key] = value.clone();
+        }
+        options.to_string()
+    } else if target == "PATCH /rest/config/options" {
+        config["options"] = serde_json::from_slice(&body).unwrap();
+        String::new()
     } else if target == "GET /rest/cluster/pending/folders" && !config["offers"].is_null() {
         config["offers"].to_string()
     } else if target == "GET /rest/config/folders" {
@@ -435,7 +443,7 @@ fn only_a_file_that_is_gone_ends_its_conflict() {
         let (shared, _dir) = shared(json!({}));
         let fake = fake(json!({ "no file": text }), Box::new(|_, _| true));
         shared.set_client(Some(fake.session.clone()));
-        shared.state().history.conflicts.insert(copy.clone(), String::new());
+        shared.state().history.conflicts.insert(copy.clone());
         let (commands, commands_rx) = mpsc::channel();
         commands.send(Command::ReadConflict { copy: copy.clone() }).unwrap();
         drop(commands);
@@ -451,37 +459,38 @@ fn only_a_file_that_is_gone_ends_its_conflict() {
 fn saved_settings_end_at_the_first_failure() {
     // No system takes such a long name for a file or a value.
     let login = Login { instance: Some("x".repeat(20_000)), ..Default::default() };
-    let limits = LimitChange { receive: Some(5), send: None };
-    let change = SettingsChange {
-        autostart: Some(true),
-        notifications: Some(false),
-        limits: limits.clone(),
-    };
     let save = |shared: &Arc<Shared>| {
         let (commands, commands_rx) = mpsc::channel();
         let (replies, replies_rx) = mpsc::channel();
-        let change = change.clone();
+        let change = SettingsChange {
+            autostart: Some(true),
+            notifications: Some(false),
+            limits: LimitChange { receive: Some(5), send: None },
+        };
         commands.send(Command::ChangeSettings { syncthing: "ONE".into(), change }).unwrap();
         drop(commands);
         worker::run(shared.clone(), &login, commands_rx, |it| replies.send(it).unwrap());
-        let Reply::SettingsChanged { saved, problem, .. } = replies_rx.try_recv().unwrap() else {
+        let Reply::SettingsChanged { settings, problem } = replies_rx.try_recv().unwrap() else {
             panic!("no answer")
         };
-        (saved, problem.unwrap().what)
+        let limits = settings.limits.unwrap();
+        assert_eq!(limits.max_send_kbps, 0);
+        (limits.max_recv_kbps, settings.notifications, problem.unwrap().what)
     };
-    let only_limits = SettingsChange { limits: limits.clone(), ..Default::default() };
-
     let (with_file, _dir) = shared(json!({}));
-    assert_eq!(save(&with_file), (SettingsChange::default(), Msg::NotConnected));
-    assert!(!with_file.state().muted);
+    let refuses = |request: &str, _: &mut Value| request != "PATCH /rest/config/options";
+    let refusing = fake(devices(false), Box::new(refuses));
+    with_file.set_client(Some(refusing.session.clone()));
+    let (limit, notifications, problem) = save(&with_file);
+    assert_eq!((limit, notifications), (0, true), "{problem:?}");
+    assert!(refusing.requests.lock().unwrap().contains(&"PATCH /rest/config/options".to_owned()));
 
-    let fake = fake(devices(false), Box::new(|_, _| true));
     let without_file = Arc::new(Shared::default());
+    let fake = fake(devices(false), Box::new(|_, _| true));
     without_file.set_client(Some(fake.session.clone()));
-    assert_eq!(save(&without_file), (only_limits.clone(), Msg::LocalFile));
+    assert_eq!(save(&without_file), (5, true, Msg::LocalFile));
+    assert_eq!(fake.config.lock().unwrap()["options"], json!({ "maxRecvKbps": 5 }));
 
     with_file.set_client(Some(fake.session.clone()));
-    let expected = SettingsChange { notifications: Some(false), ..only_limits };
-    assert_eq!(save(&with_file), (expected, Msg::System));
-    assert!(with_file.state().muted);
+    assert_eq!(save(&with_file), (5, false, Msg::System));
 }

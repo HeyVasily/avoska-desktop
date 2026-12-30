@@ -2,7 +2,7 @@
 //! conflicts the user has hidden and whether there are notifications.
 //! All other settings are Syncthing's.
 
-use crate::changes::Dismissed;
+use crate::changes::Conflict;
 use crate::problem::{Msg, Problem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +26,7 @@ struct Data {
     owners: Owners,
     notifications: bool,
     /// The conflicts that are not shown any more, the last hidden one at the end.
-    dismissed_conflicts: Vec<Dismissed>,
+    dismissed_conflicts: Vec<Conflict>,
 }
 
 impl Default for Data {
@@ -108,12 +108,12 @@ impl Local {
         self.store(Data { notifications, ..self.data.clone() })
     }
 
-    pub fn dismissed(&self) -> &[Dismissed] {
+    pub fn dismissed(&self) -> &[Conflict] {
         &self.data.dismissed_conflicts
     }
 
     /// The oldest ones go when there are too many.
-    pub fn set_dismissed(&mut self, mut dismissed: Vec<Dismissed>) -> Result<(), Problem> {
+    pub fn set_dismissed(&mut self, mut dismissed: Vec<Conflict>) -> Result<(), Problem> {
         dismissed.drain(..dismissed.len().saturating_sub(MOST_CONFLICTS));
         self.store(Data { dismissed_conflicts: dismissed, ..self.data.clone() })
     }
@@ -181,7 +181,6 @@ fn write(path: &Path, data: &Data) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::changes::Conflict;
 
     fn paused(all: &[(&str, &[&str])]) -> Paused {
         let set = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
@@ -234,10 +233,7 @@ mod tests {
     fn hidden_conflicts_and_notifications_are_remembered() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
-        let copy = |it: usize| Dismissed {
-            copy: Conflict { folder: "f".into(), path: it.to_string() },
-            seen: "2026".into(),
-        };
+        let copy = |it: usize| Conflict { folder: "f".into(), path: it.to_string() };
         // A file from before there was any of it.
         std::fs::write(&path, r#"{"version": 1, "owners": {"A": "Mark"}}"#).unwrap();
         let mut local = Local::load(Some(path.clone()));

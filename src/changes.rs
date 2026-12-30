@@ -3,7 +3,7 @@
 
 use crate::types::Event;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 
 /// How many of the latest changes the window shows. Syncthing keeps 1000.
 const SHOWN: usize = 200;
@@ -49,21 +49,12 @@ impl Change {
     }
 }
 
-/// A conflict copy, by the ID of its folder and its path in it.
+/// A conflict copy, by the ID of its folder and its path in it. Its name has the time and the device of
+/// the conflict, so the same name is the same conflict.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Conflict {
     pub folder: String,
     pub path: String,
-}
-
-/// A conflict that the user does not want to see any more.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Dismissed {
-    #[serde(flatten)]
-    pub copy: Conflict,
-    /// The time of the last change of the copy that was known then. After a new connection Syncthing
-    /// tells of all changes again, and this tells the older ones from those that came later.
-    pub seen: String,
 }
 
 /// The path of the file that this one is a conflict copy of, if its name says so.
@@ -88,31 +79,20 @@ pub struct History {
     pub last: u64,
     /// The newest first.
     pub changes: VecDeque<Change>,
-    /// The conflict copies that are there and that the user has not hidden, with the time of their last
-    /// change.
-    pub conflicts: BTreeMap<Conflict, String>,
+    /// The conflict copies that are there and that the user has not hidden.
+    pub conflicts: BTreeSet<Conflict>,
 }
 
 impl History {
-    /// Takes over new entries in their order. A hidden conflict ends with its copy.
-    pub fn add(&mut self, events: &[Event], windows: bool, dismissed: &mut Vec<Dismissed>) {
-        let copy_in = |change: &Change| {
-            let is_copy = !change.is_dir && original(&change.path).is_some();
-            is_copy.then(|| Conflict { folder: change.folder.clone(), path: change.path.clone() })
-        };
+    /// Takes over new entries in their order.
+    pub fn add(&mut self, events: &[Event], windows: bool, dismissed: &[Conflict]) {
         let new: Vec<_> = events.iter().filter_map(|it| Change::read(it, windows)).collect();
-        for (at, change) in new.iter().enumerate() {
-            let Some(copy) = copy_in(change) else { continue };
+        for change in new.iter().filter(|it| !it.is_dir && original(&it.path).is_some()) {
+            let copy = Conflict { folder: change.folder.clone(), path: change.path.clone() };
             if change.is_deleted {
                 self.conflicts.remove(&copy);
-                let is_older = |seen: &str| {
-                    new[at..]
-                        .iter()
-                        .any(|it| it.time == seen && copy_in(it).as_ref() == Some(&copy))
-                };
-                dismissed.retain(|it| it.copy != copy || is_older(&it.seen));
-            } else if dismissed.iter().all(|it| it.copy != copy) {
-                self.conflicts.insert(copy, change.time.clone());
+            } else if !dismissed.contains(&copy) {
+                self.conflicts.insert(copy);
             }
         }
         self.last = events.last().map_or(self.last, |it| it.id);
@@ -124,7 +104,7 @@ impl History {
 
     /// The conflict copies in the folder.
     pub fn conflicts_in(&self, folder: &str) -> impl Iterator<Item = &Conflict> {
-        self.conflicts.keys().filter(move |it| it.folder == folder)
+        self.conflicts.iter().filter(move |it| it.folder == folder)
     }
 }
 
@@ -167,40 +147,20 @@ mod tests {
         let mut history = History::default();
         let events =
             [ONE, TWO].map(|path| event(1, "LocalChangeDetected", "modified", path)).to_vec();
-        let mut dismissed = vec![Dismissed { copy: copy(TWO), seen: String::new() }];
-        history.add(&events, true, &mut dismissed);
+        let dismissed = [copy(TWO)];
+        history.add(&events, true, &dismissed);
         assert_eq!(history.conflicts_in("f").collect::<Vec<_>>(), [&copy(ONE)]);
-        assert_eq!((history.conflicts_in("g").count(), dismissed.len()), (0, 1));
+        assert_eq!(history.conflicts_in("g").count(), 0);
         let deleted = [ONE, TWO].map(|path| event(2, "RemoteChangeDetected", "deleted", path));
-        history.add(&deleted, true, &mut dismissed);
+        history.add(&deleted, true, &dismissed);
         assert_eq!((history.conflicts.len(), history.changes.len(), history.last), (0, 4, 2));
-        assert_eq!(dismissed, []);
         let newest = &history.changes[1];
         assert!(newest.is_deleted && !newest.is_own && newest.path == copy(ONE).path);
-    }
-
-    #[test]
-    fn a_hidden_conflict_ends_only_with_a_later_deletion() {
-        const COPY: &str = "a.sync-conflict-20260102-030405-ABCDEFG.txt";
-        let at = |time: u64, action: &str| {
-            let time_text = format!("2026-01-02T03:04:0{time}Z");
-            Event { time: time_text, ..event(time, "LocalChangeDetected", action, COPY) }
-        };
-        let all = [at(1, "modified"), at(2, "deleted"), at(3, "modified"), at(4, "deleted")];
-        let shown = |events: &[Event], seen: Option<&Event>| {
-            let copy = Conflict { folder: "f".into(), path: COPY.into() };
-            let seen = seen.map(|it| Dismissed { copy, seen: it.time.clone() });
-            let (mut history, mut dismissed) = (History::default(), Vec::from_iter(seen));
-            history.add(events, false, &mut dismissed);
-            (history.conflicts.len(), dismissed.len())
-        };
-        // Told again after a new connection: the deletion was before the user has hidden it.
-        assert_eq!(shown(&all[..3], Some(&all[2])), (0, 1));
-        assert_eq!(shown(&all, Some(&all[2])), (0, 0));
-        // Deleted and made again since, whether the first entries are still there or not.
-        assert_eq!(shown(&all[..3], Some(&all[0])), (1, 0));
-        assert_eq!(shown(&all[1..3], Some(&all[0])), (1, 0));
-        assert_eq!(shown(&all[..3], None), (1, 0));
+        // Made again, also together with the deletion.
+        history.add(&events, true, &dismissed);
+        assert_eq!(history.conflicts_in("f").collect::<Vec<_>>(), [&copy(ONE)]);
+        history.add(&[&deleted[..], &events].concat(), true, &dismissed);
+        assert_eq!(history.conflicts_in("f").collect::<Vec<_>>(), [&copy(ONE)]);
     }
 
     #[test]
@@ -209,7 +169,7 @@ mod tests {
             .map(|id| event(id, "RemoteChangeDetected", "modified", &id.to_string()))
             .collect();
         let mut history = History::default();
-        history.add(&events, false, &mut Vec::new());
+        history.add(&events, false, &[]);
         assert_eq!((history.changes.len(), history.last), (SHOWN, 1000));
         assert_eq!(
             (history.changes[0].path.as_str(), history.changes[199].path.as_str()),

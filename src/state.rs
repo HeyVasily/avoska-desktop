@@ -1,7 +1,7 @@
 //! What the application knows about Syncthing. Pure data: the event thread changes it, the UI
 //! thread copies from it, and nobody holds its lock during I/O.
 
-use crate::changes::{Change, Conflict, Dismissed, History};
+use crate::changes::{Change, Conflict, History};
 use crate::client::Session;
 use crate::display;
 use crate::gen_ui::FolderMode;
@@ -282,7 +282,7 @@ pub struct AppState {
     pub paused_here: Paused,
     pub history: History,
     /// The conflicts that the user does not want to see any more, as in the file of the application.
-    pub dismissed: Vec<Dismissed>,
+    pub dismissed: Vec<Conflict>,
     /// The user wants no notifications.
     pub muted: bool,
 }
@@ -419,18 +419,17 @@ impl AppState {
 
     /// Takes over new entries of the history.
     pub fn add_changes(&mut self, events: &[Event]) {
-        self.history.add(events, self.version.os == "windows", &mut self.dismissed);
+        self.history.add(events, self.version.os == "windows", &self.dismissed);
     }
 
-    /// All hidden conflicts together with these, as far as they are still there.
-    pub fn with_dismissed(&self, conflicts: &[Conflict]) -> Vec<Dismissed> {
-        let new = conflicts.iter().filter_map(|it| self.history.conflicts.get_key_value(it));
-        let new = new.map(|(copy, seen)| Dismissed { copy: copy.clone(), seen: seen.clone() });
-        self.dismissed.iter().cloned().chain(new).collect()
+    /// All hidden conflicts together with these.
+    pub fn with_dismissed(&self, conflicts: &[Conflict]) -> Vec<Conflict> {
+        let new = conflicts.iter().filter(|it| !self.dismissed.contains(it));
+        self.dismissed.iter().chain(new).cloned().collect()
     }
 
-    pub fn set_dismissed(&mut self, dismissed: &[Dismissed]) {
-        self.history.conflicts.retain(|copy, _| dismissed.iter().all(|it| it.copy != *copy));
+    pub fn set_dismissed(&mut self, dismissed: &[Conflict]) {
+        self.history.conflicts.retain(|it| !dismissed.contains(it));
         self.dismissed = dismissed.to_vec();
     }
 
@@ -1042,9 +1041,11 @@ mod tests {
         state.set_my_id("ME");
         state.add_changes(&[disk("RemoteChangeDetected", "modified", COPY, "OTHER12")]);
         assert!(state.history.conflicts.is_empty());
-        let deleted = disk("LocalChangeDetected", "deleted", COPY, "ME");
-        state.add_changes(&[Event { time: "2026-01-03".into(), ..deleted }]);
-        assert_eq!(state.dismissed, []);
+        state.add_changes(&[
+            disk("LocalChangeDetected", "deleted", COPY, "ME"),
+            disk("RemoteChangeDetected", "modified", COPY, "OTHER12"),
+        ]);
+        assert!(state.history.conflicts.is_empty() && state.dismissed == dismissed);
     }
 
     #[test]
