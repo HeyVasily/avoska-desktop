@@ -57,6 +57,7 @@ export component StateLabel inherits HorizontalLayout {
     in property <FolderRow> folder;
     in property <length> font-size: 13px;
     private property <color> color: root.folder.state == RowState.error ? Theme.bad
+        : root.folder.state == RowState.conflict ? Theme.amber
         : root.folder.state == RowState.syncing || root.folder.state == RowState.waiting-answer ? Theme.blue
         : root.folder.state == RowState.behind || root.folder.state == RowState.differs ? Theme.amber
         : root.folder.state == RowState.up-to-date ? Theme.green : Theme.sub;
@@ -67,6 +68,7 @@ export component StateLabel inherits HorizontalLayout {
             size: 17px;
             colorize: root.color;
             source: root.folder.state == RowState.error || root.folder.state == RowState.behind || root.folder.state == RowState.differs ? Icons.alert
+                : root.folder.state == RowState.conflict ? Icons.copy
                 : root.folder.state == RowState.paused ? Icons.pause
                 : root.folder.state == RowState.syncing || root.folder.state == RowState.scanning || root.folder.state == RowState.starting ? Icons.sync
                 : root.folder.state == RowState.waiting-device || root.folder.state == RowState.waiting-answer ? Icons.clock
@@ -239,6 +241,7 @@ export component Matrix inherits Rectangle {
     private property <int> row-now: 1;
     private property <int> column-now;
     callback open-folder(int);
+    callback open-issue(int);
     callback open-device(int);
     // The folder and the device
     callback toggle-share(int, int);
@@ -384,7 +387,10 @@ export component Matrix inherits Rectangle {
                         : min(root.count, 1 + floor((self.mouse-x - root.fixed + root.shift) / root.device-width));
                     clicked => {
                         root.point-to(index + 1, self.column);
-                        if self.column == 0 {
+                        if self.column == 0 && self.mouse-x >= root.folder-width
+                            && (folder.state == RowState.error || folder.state == RowState.conflict) {
+                            root.open-issue(index);
+                        } else if self.column == 0 {
                             root.open-folder(index);
                         } else {
                             root.toggle-share(index, self.column - 1);

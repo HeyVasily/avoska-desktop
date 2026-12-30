@@ -2,12 +2,15 @@
 //! for the files, where a request can take long, and one for all the rest. Each has its own type of
 //! commands, so that all changes of the configuration wait for each other.
 
+use crate::changes::{Conflict, original};
 use crate::client::{Client, Session};
-use crate::edit::{Answer, DeviceChange, FolderChange, NewFolder};
+use crate::edit::{Answer, DeviceChange, FolderChange, LimitChange, NewFolder};
 use crate::problem::{Msg, Problem};
 use crate::selection::{IgnoreFile, Rules};
 use crate::state::{Offer, Shared};
-use crate::types::{BrowseEntry, Discovered, FolderConfig, Ignores, Traffic};
+use crate::types::{
+    BrowseEntry, Discovered, FileVersion, FolderConfig, Ignores, ItemFailure, Limits, Traffic,
+};
 use crate::{edit, shell, statelog};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -60,6 +63,7 @@ pub enum FileCommand {
     },
 }
 
+#[derive(Debug)]
 pub enum Command {
     /// Pauses all other devices.
     Pause,
@@ -92,12 +96,54 @@ pub enum Command {
         device: DeviceRef,
         change: DeviceChange,
     },
-    ReadAutostart,
-    SetAutostart(bool),
+    /// Reads both versions of the file.
+    ReadConflict {
+        copy: Conflict,
+    },
+    DismissConflicts(Vec<Conflict>),
+    /// Which items could not be synced.
+    ReadFailures {
+        folder: String,
+    },
+    /// Looks again whether the problem of the folder is over.
+    CheckFolder {
+        folder: FolderRef,
+    },
+    /// Corrects the entry for the start at login, if there is one.
+    UpdateAutostart,
+    ReadSettings,
+    ChangeSettings {
+        /// The own ID of the Syncthing whose limits were shown.
+        syncthing: String,
+        change: SettingsChange,
+    },
     Notify {
         title: String,
         text: String,
     },
+}
+
+/// What the user has changed in the settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SettingsChange {
+    pub autostart: Option<bool>,
+    pub notifications: Option<bool>,
+    pub limits: LimitChange,
+}
+
+/// The settings that are not in the state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub autostart: Result<bool, Problem>,
+    /// None when Syncthing did not answer.
+    pub limits: Option<Limits>,
+}
+
+/// A file and its conflict copy, as they are on this computer. None is one that is not there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Versions {
+    pub file: Option<FileVersion>,
+    pub copy: Option<FileVersion>,
 }
 
 #[derive(Debug)]
@@ -147,7 +193,19 @@ pub enum Reply {
     },
     /// None when Syncthing did not answer.
     Traffic(Option<Traffic>),
-    Autostart(Result<bool, Problem>),
+    Conflict {
+        copy: Conflict,
+        versions: Result<Versions, Problem>,
+    },
+    ConflictsDismissed(Result<(), Problem>),
+    Failures {
+        folder: String,
+        items: Vec<ItemFailure>,
+    },
+    FolderChecked(Result<(), Problem>),
+    Settings(Settings),
+    /// The problem of the first change that could not be made.
+    SettingsChanged(Settings, Option<Problem>),
 }
 
 /// The saved selection of a folder.
@@ -252,13 +310,68 @@ pub fn run(
                     changed(&shared, |it| edit::change_device(&shared, it, &device, &change));
                 reply(Reply::DeviceChanged { id: device.id, change, done });
             }
-            Command::ReadAutostart => reply(Reply::Autostart(system(shell::autostart(app_name)))),
-            Command::SetAutostart(on) => {
-                reply(Reply::Autostart(system(shell::set_autostart(app_name, on))))
+            Command::ReadConflict { copy } => {
+                let versions = session(&shared).and_then(|it| versions(&it, &copy));
+                reply(Reply::Conflict { copy, versions });
+            }
+            Command::DismissConflicts(conflicts) => {
+                reply(Reply::ConflictsDismissed(edit::dismiss_conflicts(&shared, conflicts)));
+            }
+            Command::ReadFailures { folder } => {
+                let items = shared.client().and_then(|it| it.failures(&folder).ok());
+                reply(Reply::Failures { folder, items: items.unwrap_or_default() });
+            }
+            Command::CheckFolder { folder } => {
+                let done = session(&shared).and_then(|it| edit::check_folder(&it, &folder));
+                reply(Reply::FolderChecked(done));
+            }
+            Command::UpdateAutostart => {
+                if let Err(error) = shell::update_autostart(app_name) {
+                    eprintln!("cannot update the entry for the start at login: {error}");
+                }
+                reply(Reply::Settings(settings(&shared, app_name)));
+            }
+            Command::ReadSettings => reply(Reply::Settings(settings(&shared, app_name))),
+            Command::ChangeSettings { syncthing, change } => {
+                let problem = change_settings(&shared, app_name, &syncthing, &change).err();
+                reply(Reply::SettingsChanged(settings(&shared, app_name), problem));
             }
             Command::Notify { title, text } => shell::notify(title, text),
         }
     }
+}
+
+fn settings(shared: &Shared, app_name: &str) -> Settings {
+    Settings {
+        autostart: system(shell::autostart(app_name)),
+        limits: shared.client().and_then(|it| it.limits().ok()),
+    }
+}
+
+fn change_settings(
+    shared: &Shared,
+    app_name: &str,
+    syncthing: &str,
+    change: &SettingsChange,
+) -> Result<(), Problem> {
+    if let Some(on) = change.autostart {
+        system(shell::set_autostart(app_name, on))?;
+    }
+    if let Some(on) = change.notifications {
+        edit::set_notifications(shared, on)?;
+    }
+    if change.limits != LimitChange::default() {
+        edit::set_limits(&session(shared)?, syncthing, &change.limits)?;
+    }
+    Ok(())
+}
+
+fn versions(client: &Client, copy: &Conflict) -> Result<Versions, Problem> {
+    let file = original(&copy.path).unwrap_or_default();
+    Ok(Versions {
+        file: client.file(&copy.folder, &file)?,
+        copy: client.file(&copy.folder, &copy.path)?,
+    })
 }
 
 /// The ID in its usual form.

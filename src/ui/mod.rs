@@ -4,14 +4,16 @@
 mod devices;
 mod dialogs;
 mod files;
+mod issues;
 mod placement;
 mod rows;
+mod settings;
 mod shares;
 
 use crate::display;
 use crate::edit::Origin;
 use crate::events::{Ctl, Notice};
-use crate::gen_ui::{AppWindow, Data, DialogKind, Strings, Tray};
+use crate::gen_ui::{AppWindow, ChangeRow, Data, DialogKind, Strings, Tray};
 use crate::problem::Problem;
 use crate::shell;
 use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState, short_id};
@@ -24,7 +26,7 @@ use files::Files;
 use rows::Rows;
 use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
-use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, SharedString};
+use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -68,6 +70,7 @@ pub struct Ui {
     origin: Cell<Origin>,
     /// The name and the owner with which the fields were filled.
     names: RefCell<(String, String)>,
+    settings: RefCell<settings::Shown>,
     /// The connection that the window has last seen.
     seen_connect: Cell<u64>,
 }
@@ -141,6 +144,7 @@ impl Ui {
             visit: Cell::default(),
             origin: Cell::default(),
             names: RefCell::default(),
+            settings: RefCell::default(),
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
@@ -158,6 +162,7 @@ impl Ui {
         data.set_requests(ModelRc::from(ui.rows.requests.clone()));
         data.set_declined(ModelRc::from(ui.rows.declined.clone()));
         data.set_nearby(ModelRc::from(ui.rows.nearby.clone()));
+        data.set_history(ModelRc::from(ui.rows.history.clone()));
         data.set_tree(ModelRc::from(ui.files.tree.clone()));
         data.set_app_version(env!("CARGO_PKG_VERSION").into());
 
@@ -171,12 +176,13 @@ impl Ui {
         data.on_cursor_moved(|row, column| {
             statelog::log("cursor", || json!({ "row": row, "column": column }));
         });
-        let commands = ui.commands.clone();
-        data.on_autostart_toggled(move |on| drop(commands.send(Command::SetAutostart(on))));
+        data.on_tab_opened(|tab| statelog::log("tab", || json!({ "tab": format!("{tab:?}") })));
         files::connect(&ui, &data);
         dialogs::connect(&ui, &data);
         devices::connect(&ui, &data);
         shares::connect(&ui, &data);
+        issues::connect(&ui, &data);
+        settings::connect(&ui, &data);
         let weak = Rc::downgrade(&ui);
         ui.window.window().on_close_requested(move || match weak.upgrade() {
             Some(ui) => ui.close_requested(),
@@ -304,6 +310,13 @@ impl Ui {
             tray.set_kind(state.kind);
             tray.set_connection(state.conn);
             tray.set_action(state.action);
+            let text = |text: &str| shell::menu_text(text).into();
+            let changes = state.changes.iter().map(|it| ChangeRow {
+                file: text(&it.file),
+                device: text(&it.device),
+                ..it.clone()
+            });
+            tray.set_changes(Rc::new(changes.collect::<VecModel<_>>()).into());
         }
     }
 
@@ -376,6 +389,9 @@ impl Ui {
     }
 
     fn notify(&self, title: SharedString, text: SharedString) {
+        if self.shared.state().muted {
+            return;
+        }
         self.send(Command::Notify { title: title.into(), text: text.into() });
     }
 
@@ -405,6 +421,10 @@ impl Ui {
             self.follow_dialog();
             let reconnected = self.seen_connect.replace(connects) != connects;
             self.follow_files(reconnected);
+            if reconnected && self.is_open(DialogKind::Settings) {
+                // The limits were not known before.
+                self.send(Command::ReadSettings);
+            }
         }
     }
 
@@ -475,16 +495,12 @@ impl Ui {
                     self.measured(traffic);
                 }
             }
-            Reply::Autostart(state) => {
-                self.data().set_autostart_known(true);
-                match state {
-                    Ok(on) => {
-                        self.data().set_autostart(on);
-                        statelog::log("autostart", || json!({ "on": on }));
-                    }
-                    Err(problem) => self.show_problem(&problem),
-                }
-            }
+            Reply::Conflict { copy, versions } => self.versions_read(&copy, versions),
+            Reply::ConflictsDismissed(done) => self.conflicts_hidden(done),
+            Reply::Failures { folder, items } => self.failures_read(&folder, items),
+            Reply::FolderChecked(done) => self.folder_checked(done),
+            Reply::Settings(settings) => self.settings_read(&settings),
+            Reply::SettingsChanged(settings, problem) => self.settings_changed(&settings, problem),
         }
     }
 

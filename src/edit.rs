@@ -8,6 +8,7 @@
 //! The API has no versions, so a change that somebody else makes in Syncthing within the round trip
 //! of a request from here cannot be ruled out. Nothing is built for that.
 
+use crate::changes::Conflict;
 use crate::client::{Client, Session};
 use crate::local::Local;
 use crate::place;
@@ -124,6 +125,58 @@ pub fn load_config(
         state.set_config(config);
     }
     Ok(saved.err())
+}
+
+/// Reads what is new in the history of Syncthing. The problem says that the file of the application
+/// could not follow.
+pub fn load_changes(
+    shared: &Shared,
+    session: &Session,
+) -> Result<Option<Problem>, crate::client::Error> {
+    let since = shared.state().history.last;
+    let events = match session.changes(since) {
+        Err(error) if !error.is_disconnect() => return Ok(None),
+        events => events?,
+    };
+    let mut local = shared.local();
+    let gone = shared.state().add_changes(&events);
+    if gone.is_empty() {
+        return Ok(None);
+    }
+    let saved = local.forget_conflicts(&gone);
+    shared.state().set_dismissed(local.dismissed());
+    Ok(saved.err())
+}
+
+/// The user does not want to see these conflicts any more. The files stay as they are.
+pub fn dismiss_conflicts(shared: &Shared, conflicts: Vec<Conflict>) -> Result<(), Problem> {
+    let mut local = shared.local();
+    local.dismiss(conflicts)?;
+    shared.state().set_dismissed(local.dismissed());
+    Ok(())
+}
+
+pub fn set_notifications(shared: &Shared, on: bool) -> Result<(), Problem> {
+    let mut local = shared.local();
+    local.set_notifications(on)?;
+    shared.state().muted = !on;
+    Ok(())
+}
+
+/// New speed limits in KiB/s; None is one that the user has not changed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LimitChange {
+    pub receive: Option<u32>,
+    pub send: Option<u32>,
+}
+
+pub fn set_limits(client: &Session, syncthing: &str, limits: &LimitChange) -> Result<(), Problem> {
+    same_syncthing(client, syncthing)?;
+    let mut change = serde_json::Map::new();
+    for (key, value) in [("maxRecvKbps", limits.receive), ("maxSendKbps", limits.send)] {
+        change.extend(value.map(|it| (key.to_owned(), it.into())));
+    }
+    Ok(client.patch_options(&change.into())?)
 }
 
 // Other devices

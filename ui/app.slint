@@ -1,5 +1,5 @@
 import { Palette } from "std-widgets.slint";
-import { Banner, BannerKind, CellData, CellLock, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, TreeRow, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellLock, CellState, ChangeKind, ChangeRow, ConnState, DeviceRow, DialogKind, FileVersion, FolderMode, FolderRow, ItemFailure, Left, Msg, PauseAction, Peer, RowState, Size, Tab, TrayKind, TreeNote, TreeRow, When } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Input, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
@@ -7,9 +7,10 @@ import { Btn, Icon, IconBtn, Label, Line, Link, Meter, Paragraph, Pressable, Tab
 import { Matrix } from "matrix.slint";
 import { DeviceList } from "lists.slint";
 import { DialogCard, MessageBar } from "dialogs.slint";
+import { ChangeList } from "issues.slint";
 import { Tray } from "tray.slint";
 
-export { Banner, BannerKind, CellData, CellLock, CellState, ConnState, Data, DeviceRow, DialogKind, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, Strings, Tray, TrayKind, TreeNote, TreeRow, When }
+export { Banner, BannerKind, CellData, CellLock, CellState, ChangeKind, ChangeRow, ConnState, Data, DeviceRow, DialogKind, FileVersion, FolderMode, FolderRow, ItemFailure, Left, Msg, PauseAction, Peer, RowState, Size, Strings, Tab, Tray, TrayKind, TreeNote, TreeRow, When }
 
 component Heading inherits Text {
     color: Theme.ink;
@@ -29,7 +30,7 @@ component StatusBanner inherits Rectangle {
     private property <Banner> banner: Data.banner;
     private property <bool> transfer: root.banner.kind == BannerKind.sending || root.banner.kind == BannerKind.receiving;
     private property <color> tone: root.banner.kind == BannerKind.error ? Theme.bad
-        : root.banner.kind == BannerKind.behind ? Theme.amber
+        : root.banner.kind == BannerKind.behind || root.banner.kind == BannerKind.conflict ? Theme.amber
         : root.banner.kind == BannerKind.up-to-date ? Theme.green : Theme.blue;
 
     height: Theme.compact ? 92px : 122px;
@@ -63,6 +64,7 @@ component StatusBanner inherits Rectangle {
                         : root.transfer || root.banner.kind == BannerKind.checking ? Icons.sync
                         : root.banner.kind == BannerKind.paused || root.banner.kind == BannerKind.folders-paused ? Icons.pause
                         : root.banner.kind == BannerKind.error || root.banner.kind == BannerKind.behind ? Icons.alert
+                        : root.banner.kind == BannerKind.conflict ? Icons.copy
                         : root.banner.kind == BannerKind.offline || root.banner.kind == BannerKind.waiting-answer ? Icons.clock
                         : root.banner.kind == BannerKind.no-devices ? Icons.pc : Icons.laptop;
                 }
@@ -146,12 +148,12 @@ component StatusBanner inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if root.banner.kind == BannerKind.error: HorizontalLayout {
+        if root.banner.kind == BannerKind.error || root.banner.kind == BannerKind.conflict: HorizontalLayout {
             alignment: start;
             Link {
                 height: 22px;
                 text: @tr("Details");
-                clicked => { Data.open-dialog(DialogKind.folder, root.banner.row); }
+                clicked => { Data.open-issue(root.banner.row); }
             }
         }
     }
@@ -214,6 +216,7 @@ component FolderPage inherits VerticalLayout {
         folders: Data.folders;
         devices: Data.devices;
         open-folder(row) => { Data.open-dialog(DialogKind.folder, row); }
+        open-issue(row) => { Data.open-issue(row); }
         open-device(row) => { Data.open-dialog(DialogKind.device, row); }
         toggle-share(row, column) => { Data.toggle-share(row, column); }
         moved(row, column) => { Data.cursor-moved(row, column); }
@@ -311,6 +314,27 @@ component DevicePage inherits VerticalLayout {
         own-name: Data.own-name;
         open-device(row) => { Data.open-dialog(DialogKind.device, row); }
         open-own => { Data.open-dialog(DialogKind.own-device, -1); }
+    }
+}
+
+component HistoryPage inherits VerticalLayout {
+    spacing: Theme.compact ? 10px : 14px;
+    HorizontalLayout {
+        height: 37px;
+        Heading { text: @tr("History"); }
+    }
+    if Data.history.length == 0: Text {
+        text: @tr("The latest changes appear here.");
+        color: Theme.sub;
+        vertical-stretch: 1;
+    }
+    if Data.history.length > 0: ChangeList {
+        vertical-stretch: 1;
+        changes: Data.history;
+    }
+    if Data.history.length > 0: Paragraph {
+        text: @tr("The latest changes on this computer since Syncthing was started.");
+        font-size: 12.5px;
     }
 }
 
@@ -449,7 +473,7 @@ export component AppWindow inherits Window {
 
     // Only for tests: the colours that the system would ask for.
     in-out property <ColorScheme> color-scheme <=> Palette.color-scheme;
-    in-out property <bool> devices-tab;
+    in-out property <Tab> tab;
     // Then the focus stays where the user has put it.
     private property <bool> tab-chosen;
 
@@ -461,9 +485,10 @@ export component AppWindow inherits Window {
         dialog.close();
     }
 
-    function choose-tab(devices: bool) {
+    function choose-tab(tab: Tab) {
         root.tab-chosen = true;
-        root.devices-tab = devices;
+        root.tab = tab;
+        Data.tab-opened(tab);
     }
 
     function resized() {
@@ -504,13 +529,18 @@ export component AppWindow inherits Window {
                 accessible-role: tab-list;
                 if Data.connection == ConnState.connected: TabBtn {
                     text: @tr("Folders");
-                    current: !root.devices-tab;
-                    clicked => { root.choose-tab(false); }
+                    current: root.tab == Tab.folders;
+                    clicked => { root.choose-tab(Tab.folders); }
                 }
                 if Data.connection == ConnState.connected: TabBtn {
                     text: @tr("Devices");
-                    current: root.devices-tab;
-                    clicked => { root.choose-tab(true); }
+                    current: root.tab == Tab.devices;
+                    clicked => { root.choose-tab(Tab.devices); }
+                }
+                if Data.connection == ConnState.connected: TabBtn {
+                    text: @tr("History");
+                    current: root.tab == Tab.history;
+                    clicked => { root.choose-tab(Tab.history); }
                 }
             }
             Rectangle { horizontal-stretch: 1; }
@@ -543,16 +573,19 @@ export component AppWindow inherits Window {
             padding-bottom: Theme.compact ? 4px : 14px;
             spacing: Theme.compact ? 12px : 19px;
             if Data.message != "" && Data.dialog == DialogKind.none: MessageBar { }
-            if Data.connection == ConnState.connected && Data.folders.length > 0: StatusBanner { }
-            if Data.connection == ConnState.connected && !root.devices-tab && Data.folders.length > 0: FolderPage {
+            if Data.connection == ConnState.connected && Data.folders.length > 0 && root.tab != Tab.history: StatusBanner { }
+            if Data.connection == ConnState.connected && root.tab == Tab.folders && Data.folders.length > 0: FolderPage {
                 takes-focus: !root.tab-chosen && Data.dialog == DialogKind.none;
                 vertical-stretch: 1;
             }
-            if Data.connection == ConnState.connected && !root.devices-tab && Data.folders.length == 0: NoFolders {
+            if Data.connection == ConnState.connected && root.tab == Tab.folders && Data.folders.length == 0: NoFolders {
                 takes-focus: !root.tab-chosen && Data.dialog == DialogKind.none;
                 vertical-stretch: 1;
             }
-            if Data.connection == ConnState.connected && root.devices-tab: DevicePage {
+            if Data.connection == ConnState.connected && root.tab == Tab.devices: DevicePage {
+                vertical-stretch: 1;
+            }
+            if Data.connection == ConnState.connected && root.tab == Tab.history: HistoryPage {
                 vertical-stretch: 1;
             }
             if Data.connection != ConnState.connected: ConnectionPage {

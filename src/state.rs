@@ -1,10 +1,12 @@
 //! What the application knows about Syncthing. Pure data: the event thread changes it, the UI
 //! thread copies from it, and nobody holds its lock during I/O.
 
+use crate::changes::{Change, Conflict, History};
 use crate::client::Session;
 use crate::display;
 use crate::gen_ui::FolderMode;
 pub use crate::gen_ui::{CellLock, CellState, ConnState, PauseAction, RowState, TrayKind};
+use crate::gen_ui::{ChangeKind, ChangeRow, When};
 use crate::local::{Local, Owners, Paused};
 use crate::problem::Problem;
 use crate::types::*;
@@ -96,6 +98,17 @@ impl Folder {
     /// What Syncthing says about a failure, for the window.
     pub fn error(&self) -> String {
         display::line(&self.status.error)
+    }
+
+    /// The directory or the marker of the folder is not there, perhaps with its disk.
+    pub fn is_missing(&self) -> bool {
+        let error = self.status.error.as_str();
+        error == "folder path missing" || error.starts_with("folder marker missing")
+    }
+
+    /// Whether the folder has a problem, also while Syncthing tries again.
+    pub fn is_failing(&self) -> bool {
+        self.failing
     }
 
     /// Differs when the content that Syncthing knows has changed.
@@ -204,6 +217,8 @@ pub struct TrayState {
     pub kind: TrayKind,
     pub conn: ConnState,
     pub action: PauseAction,
+    /// The last ones, the newest first.
+    pub changes: Vec<ChangeRow>,
 }
 
 /// A folder has started to fail. For a notification.
@@ -263,6 +278,11 @@ pub struct AppState {
     pub owners: Owners,
     /// The devices that this application has paused; see `edit`. The file only mirrors this.
     pub paused_here: Paused,
+    pub history: History,
+    /// The conflicts that the user does not want to see any more, as in the file of the application.
+    pub dismissed: Vec<Conflict>,
+    /// The user wants no notifications.
+    pub muted: bool,
 }
 
 impl AppState {
@@ -275,6 +295,7 @@ impl AppState {
     /// even in the same: events were missed.
     pub fn set_my_id(&mut self, own_id: &str) {
         self.answering.clear();
+        self.history = History::default();
         if self.my_id != own_id {
             self.my_id = own_id.to_owned();
             self.folders.clear();
@@ -392,6 +413,20 @@ impl AppState {
             let never = never || duration.is_some_and(|it| it < REFUSED_AFTER);
             device.last_seen = if never { String::new() } else { seen.to_owned() };
         }
+    }
+
+    /// Takes over new entries of the history. Returns the hidden conflicts that are gone.
+    pub fn add_changes(&mut self, events: &[Event]) -> Vec<Conflict> {
+        let is_windows = self.version.os == "windows";
+        let dismissed = &self.dismissed;
+        let mut gone = self.history.add(events, is_windows, |it| dismissed.contains(it));
+        gone.retain(|it| self.dismissed.contains(it));
+        gone
+    }
+
+    pub fn set_dismissed(&mut self, dismissed: &[Conflict]) {
+        self.history.conflicts.retain(|it| !dismissed.contains(it));
+        self.dismissed = dismissed.to_vec();
     }
 
     pub fn set_offers(&mut self, pending: BTreeMap<String, PendingFolder>) {
@@ -588,6 +623,15 @@ impl AppState {
 
     /// The state of a row, its percentage, and the device that `WaitingDevice` is about.
     pub fn row_state(&self, id: &String, folder: &Folder) -> (RowState, i32, &str) {
+        let has_conflict = self.history.conflicts_in(id).next().is_some();
+        match self.sync_state(id, folder) {
+            state if state.0 == RowState::Error || !has_conflict => state,
+            _ => (RowState::Conflict, 100, ""),
+        }
+    }
+
+    /// The same without the conflicts, which stop nothing.
+    fn sync_state(&self, id: &String, folder: &Folder) -> (RowState, i32, &str) {
         let devices = self.sorted_devices();
         let shares = devices.iter().filter(|(id, _)| folder.shares.contains_key(*id));
         let cells: Vec<_> =
@@ -595,8 +639,8 @@ impl AppState {
         let missing = folder.status.need_total_items > 0;
         let there = cells.iter().filter(|(_, cell)| cell.is_syncing());
         let state = match folder.state() {
-            FolderState::Unknown => RowState::Starting,
             FolderState::Error => RowState::Error,
+            FolderState::Unknown => RowState::Starting,
             FolderState::Paused => RowState::Paused,
             FolderState::Syncing => return (RowState::Syncing, folder.progress().percent(), ""),
             FolderState::Scanning => RowState::Scanning,
@@ -645,7 +689,7 @@ impl AppState {
     }
 
     pub fn tray(&self) -> TrayState {
-        let rows: Vec<_> = self.folders.iter().map(|(id, it)| self.row_state(id, it).0).collect();
+        let rows: Vec<_> = self.folders.iter().map(|(id, it)| self.sync_state(id, it).0).collect();
         let kind = if self.conn != ConnState::Connected {
             TrayKind::Offline
         } else if rows.contains(&RowState::Error) {
@@ -656,10 +700,49 @@ impl AppState {
             TrayKind::Syncing
         } else if rows.contains(&RowState::WaitingDevice) || rows.contains(&RowState::Behind) {
             TrayKind::Waiting
+        } else if self.folders.keys().any(|id| self.history.conflicts_in(id).next().is_some()) {
+            TrayKind::Conflict
         } else {
             TrayKind::Idle
         };
-        TrayState { kind, conn: self.conn, action: self.pause_action() }
+        let changes = if self.conn == ConnState::Connected { self.last_changes(3) } else { vec![] };
+        TrayState { kind, conn: self.conn, action: self.pause_action(), changes }
+    }
+
+    /// The last changes of files for the window and the tray.
+    pub fn last_changes(&self, count: usize) -> Vec<ChangeRow> {
+        self.history.changes.iter().take(count).map(|it| self.change_row(it)).collect()
+    }
+
+    fn change_row(&self, change: &Change) -> ChangeRow {
+        let (parent, file) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
+        // The folder can be gone from the configuration.
+        let folder = self.folders.get(&change.folder).map(|it| it.label.clone());
+        let folder = folder.unwrap_or_else(|| shown(&change.label, &change.folder));
+        let is_by = |id: &String| short_id(id) == change.by;
+        let device = match self.devices.iter().find(|(id, _)| is_by(id)) {
+            Some((_, device)) => &device.name,
+            None if is_by(&self.my_id) => &self.my_name,
+            None => "",
+        };
+        ChangeRow {
+            file: display::line(file).into(),
+            place: if parent.is_empty() {
+                folder
+            } else {
+                display::line(&format!("{folder}/{parent}"))
+            }
+            .into(),
+            device: device.into(),
+            kind: match (change.is_own, change.is_deleted) {
+                (true, false) => ChangeKind::ChangedHere,
+                (true, true) => ChangeKind::DeletedHere,
+                (false, false) => ChangeKind::Received,
+                (false, true) => ChangeKind::DeletedThere,
+            },
+            is_dir: change.is_dir,
+            when: when(&change.time),
+        }
     }
 }
 
@@ -708,6 +791,13 @@ impl From<&FolderOffer> for Offer {
     }
 }
 
+/// The digits of a time such as `2026-01-02T03:04:05+01:00`. Syncthing runs on this computer, so
+/// it is the local time already.
+pub fn when(time: &str) -> When {
+    let part = |range: std::ops::Range<usize>| time.get(range).unwrap_or_default().into();
+    When { year: part(0..4), month: part(5..7), day: part(8..10), time: part(11..16) }
+}
+
 /// The first group of a device ID.
 pub fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
@@ -751,6 +841,8 @@ impl Shared {
         let state = AppState {
             paused_here: local.paused().clone(),
             owners: local.owners().clone(),
+            dismissed: local.dismissed().to_vec(),
+            muted: !local.notifications(),
             ..Default::default()
         };
         Self { state: Mutex::new(state), local: Mutex::new(local), ..Default::default() }
@@ -903,6 +995,63 @@ mod tests {
         state.owners = [("2", "mark"), ("4", "Anna")].map(|(id, it)| (id.into(), it.into())).into();
         let order: Vec<_> = state.sorted_devices().iter().map(|(id, _)| id.as_str()).collect();
         assert_eq!(order, ["1", "3", "4", "2"]);
+    }
+
+    /// The entry in the history of Syncthing about a file in `f`.
+    fn disk(kind: &str, action: &str, path: &str, by: &str) -> Event {
+        let data = json!({"folder": "f", "label": "old", "action": action, "type": "file",
+            "path": path, "modifiedBy": by});
+        event(kind, data)
+    }
+
+    #[test]
+    fn a_conflict_is_shown_and_hides_no_transfer_in_the_tray() {
+        const COPY: &str = "a.sync-conflict-20260102-030405-OTHER12.txt";
+        let mut state = state();
+        state.apply(&changed("idle"));
+        state.add_changes(&[disk("RemoteChangeDetected", "modified", COPY, "OTHER12")]);
+        assert_eq!((row(&state).0, state.tray().kind), (RowState::Conflict, TrayKind::Conflict));
+        state.apply(&changed("syncing"));
+        assert_eq!((row(&state).0, state.tray().kind), (RowState::Conflict, TrayKind::Syncing));
+        state.apply(&changed("error"));
+        assert_eq!((row(&state).0, state.tray().kind), (RowState::Error, TrayKind::Error));
+        state.apply(&changed("idle"));
+        let copy = Conflict { folder: "f".into(), path: COPY.into() };
+        state.set_dismissed(std::slice::from_ref(&copy));
+        assert_eq!(state.tray().kind, TrayKind::Idle);
+        // After a new connection Syncthing tells of it again.
+        state.set_my_id("ME");
+        state.add_changes(&[disk("RemoteChangeDetected", "modified", COPY, "OTHER12")]);
+        assert!(state.history.conflicts.is_empty());
+        let gone = state.add_changes(&[disk("LocalChangeDetected", "deleted", COPY, "ME")]);
+        assert_eq!(gone, [copy]);
+    }
+
+    #[test]
+    fn the_last_changes_say_where_and_by_whom() {
+        let mut state = state();
+        state.my_id = "ME".into();
+        state.add_changes(&[
+            disk("LocalChangeDetected", "modified", "old.txt", "ME"),
+            disk("LocalChangeDetected", "deleted", "in/a\nb.txt", "ME"),
+            disk("RemoteChangeDetected", "modified", "x/y/c.txt", "OTHER12"),
+            disk("RemoteChangeDetected", "deleted", "d.txt", "UNKNOWN"),
+        ]);
+        let rows = state.tray().changes;
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|it| (it.file.as_str(), it.place.as_str(), it.device.as_str(), it.kind))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                ("d.txt", "Files", "", ChangeKind::DeletedThere),
+                ("c.txt", "Files/x/y", "OTHER12", ChangeKind::Received),
+                ("a b.txt", "Files/in", "mine", ChangeKind::DeletedHere),
+            ]
+        );
+        state.conn = ConnState::NotRunning;
+        assert_eq!(state.tray().changes, []);
     }
 
     #[test]

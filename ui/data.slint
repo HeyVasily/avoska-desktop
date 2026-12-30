@@ -1,4 +1,4 @@
-import { Banner, CellLock, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, Msg, PauseAction, Peer, Size, TreeRow } from "types.slint";
+import { Banner, CellLock, ChangeRow, ConnState, DeviceRow, DialogKind, FileVersion, FolderMode, FolderRow, ItemFailure, Msg, PauseAction, Peer, Size, Tab, TreeRow } from "types.slint";
 
 // What Rust shows in the window, and what the window asks of Rust.
 export global Data {
@@ -16,9 +16,18 @@ export global Data {
     in property <bool> has-rates;
     in property <Size> rate-in;
     in property <Size> rate-out;
-    in property <bool> autostart;
-    in property <bool> autostart-known;
+    // The newest first
+    in property <[ChangeRow]> history;
     in-out property <string> message;
+
+    // What the dialog of the settings shows. It counts only after Save.
+    in-out property <bool> start-at-login;
+    in property <bool> autostart-known;
+    in-out property <bool> show-notifications;
+    in-out property <string> limit-in;
+    in-out property <string> limit-out;
+    in property <bool> limits-known;
+    in property <bool> limits-in-lan;
 
     // The folder or the device that the dialog is about; Rust keeps it when the rows move.
     in property <DialogKind> dialog;
@@ -34,6 +43,12 @@ export global Data {
     in property <bool> offer-encrypted;
     in property <CellLock> offer-lock;
     in property <string> share-introduced-by;
+    // About a problem or a conflict: the two versions and the directory in the folder where they are
+    in property <FileVersion> conflict-file;
+    in property <FileVersion> conflict-copy;
+    in property <string> conflict-place;
+    in-out property <bool> hide-all-conflicts;
+    in property <[ItemFailure]> failures;
 
     // Devices that want to connect or offer a folder, and those that were declined
     in property <[Peer]> requests;
@@ -90,7 +105,11 @@ export global Data {
     callback save-folder();
     // Yes to the question of the dialog
     callback confirm();
-    callback autostart-toggled(bool);
+    callback save-settings();
+    // Only for the log
+    callback tab-opened(Tab);
+    // What is wrong with the folder in the row
+    callback open-issue(int);
 
     callback tree-toggle-expand(int);
     callback tree-toggle-check(int);

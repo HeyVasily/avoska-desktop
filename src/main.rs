@@ -80,8 +80,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (files_tx, files_rx) = mpsc::channel();
     let (ctl_tx, ctl_rx) = mpsc::channel();
     let ui = Ui::new(shared.clone(), command_tx.clone(), files_tx, ctl_tx)?;
-    // This also tells whether the switch in the settings is on.
-    command_tx.send(Command::ReadAutostart)?;
+    // The program can have been moved since.
+    command_tx.send(Command::UpdateAutostart)?;
 
     let notify = Box::new(|notice| ui::post(|ui| ui.on_notice(notice)));
     let watcher =
@@ -108,7 +108,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
 
     if options.hidden {
-        ui.start_hidden([1, 2, 4, 8, 16].into_iter());
+        // About four minutes: the login of a slow computer takes long.
+        ui.start_hidden([1, 2, 4, 8].into_iter().chain(std::iter::repeat_n(15, 15)));
     } else {
         ui.tray_ready();
         ui.show();

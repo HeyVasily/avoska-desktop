@@ -287,27 +287,27 @@ msgstr "Название папки"
 msgid "The name of the directory"
 msgstr "Имя каталога"
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "Start in the tray when I log in"
 msgstr "Запускать в трее при входе в систему"
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "About"
 msgstr "О программе"
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "Avoska Desktop {}"
 msgstr "Avoska Desktop {}"
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "Desktop client for Syncthing, licensed under MPL-2.0."
 msgstr "Клиент Syncthing для компьютера, лицензия MPL-2.0."
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "Syncthing: not connected"
 msgstr "Syncthing: нет соединения"
 
-#: ui/dialogs.slint
+#: ui/settings.slint
 msgid "Syncthing {}"
 msgstr "Syncthing {}"
 
@@ -1161,3 +1161,154 @@ msgstr "Папка «{}» на паузе. Возобновить синхрон
 #: ui/share.slint
 msgid "“{}” will no longer be synced on this computer."
 msgstr "«{}» больше не будет синхронизироваться на этом компьютере."
+
+#: ui/settings.slint
+msgid "0 means no limit."
+msgstr "0 — без ограничения."
+
+#: ui/issues.slint
+msgid "Check again"
+msgstr "Проверить снова"
+
+#: ui/strings.slint
+msgid "Check the path to the folder on this computer."
+msgstr "Проверьте путь к папке на этом компьютере."
+
+#: ui/strings.slint
+msgid "Enter a whole number from 0 to 9,999,999."
+msgstr "Введите целое число от 0 до 9 999 999."
+
+#: ui/dialogs.slint
+msgid "Folder not found"
+msgstr "Папка не найдена"
+
+#: ui/strings.slint
+msgid "Folder not found: {}"
+msgstr "Не найдена папка «{}»"
+
+#: ui/issues.slint
+msgid "Hide message"
+msgstr "Скрыть уведомление"
+
+#: ui/app.slint
+msgid "History"
+msgstr "История"
+
+#: ui/settings.slint
+msgid "KiB/s"
+msgstr "КиБ/с"
+
+#: ui/strings.slint
+msgid "No folder"
+msgstr "Нет папки"
+
+#: ui/strings.slint
+msgid "Not there any more"
+msgstr "Файла больше нет"
+
+#: ui/dialogs.slint
+msgid "Problem with the folder"
+msgstr "Ошибка в папке"
+
+#: ui/settings.slint
+msgid "Receiving"
+msgstr "Получение"
+
+#: ui/settings.slint
+msgid "Sending"
+msgstr "Отправка"
+
+#: ui/settings.slint
+msgid "Show notifications"
+msgstr "Показывать уведомления"
+
+#: ui/settings.slint
+msgid "Speed limits"
+msgstr "Ограничение скорости"
+
+#: ui/dialogs.slint
+msgid "Sync on this computer"
+msgstr "Файлы на этом компьютере"
+
+#: ui/issues.slint
+msgid "Syncing is stopped. Check that the disk is connected and that the folder “{}” is in its place."
+msgstr "Синхронизация остановлена. Проверьте, что диск подключён и папка «{}» на месте."
+
+#: ui/issues.slint
+msgid "Syncthing says: {}"
+msgstr "Сообщение Syncthing: {}"
+
+#: ui/issues.slint
+msgid "The file was changed on two devices. Both versions are in the folder “{}”."
+msgstr "Файл изменили на двух устройствах. Обе версии лежат в папке «{}»."
+
+#: ui/strings.slint
+msgid "The folder still has the problem: {}"
+msgstr "Ошибка осталась: {}"
+
+#: ui/strings.slint
+msgid "The folder “{0}” has a conflict copy of the file “{1}”."
+msgstr "В папке «{0}» есть конфликтная копия файла «{1}»."
+
+#: ui/app.slint
+msgid "The latest changes appear here."
+msgstr "Здесь появятся последние изменения."
+
+#: ui/app.slint
+msgid "The latest changes on this computer since Syncthing was started."
+msgstr "Последние изменения на этом компьютере с запуска Syncthing."
+
+#: ui/issues.slint
+msgid "These are ordinary files. Compare them and move the changes that you need by hand. You can hide this message; both versions stay."
+msgstr "Это обычные файлы. Сравните их и вручную перенесите нужные изменения. Уведомление можно скрыть, обе версии сохранятся."
+
+#: ui/settings.slint
+msgid "The limits do not apply in the local network."
+msgstr "В локальной сети ограничения не действуют."
+
+#: ui/strings.slint
+msgid "This directory has no marker of this folder, so nothing was changed. Choose the directory to which its files were moved."
+msgstr "В этом каталоге нет метки этой папки, поэтому ничего не изменено. Выберите каталог, куда перенесены её файлы."
+
+#: ui/strings.slint
+msgid "Two versions"
+msgstr "Две версии"
+
+#: ui/dialogs.slint
+msgid "Two versions of a file"
+msgstr "Две версии файла"
+
+#: ui/strings.slint
+msgid "changed here"
+msgstr "изменено здесь"
+
+#: ui/strings.slint
+msgid "changed on another device"
+msgstr "изменено на другом устройстве"
+
+#: ui/strings.slint
+msgid "changed on {}"
+msgstr "изменено на устройстве «{}»"
+
+#: ui/strings.slint
+msgid "conflict copy"
+msgstr "конфликтная копия"
+
+#: ui/strings.slint
+msgid "deleted here"
+msgstr "удалено здесь"
+
+#: ui/strings.slint
+msgid "deleted on another device"
+msgstr "удалено на другом устройстве"
+
+#: ui/strings.slint
+msgid "deleted on {}"
+msgstr "удалено на устройстве «{}»"
+
+#: ui/issues.slint
+msgid "Hide the other {n} conflict of this folder too"
+msgid_plural "Hide the other {n} conflicts of this folder too"
+msgstr[0] "Скрыть и ещё {n} конфликт в этой папке"
+msgstr[1] "Скрыть и ещё {n} конфликта в этой папке"
+msgstr[2] "Скрыть и ещё {n} конфликтов в этой папке"

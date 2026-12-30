@@ -14,6 +14,7 @@ import json
 import os
 import platform
 import re
+import shutil
 import signal
 import statistics
 import subprocess
@@ -34,8 +35,10 @@ from desktop import (TOOLS, App, Blocked, Desktop, LinuxDesktop, NoDesktop, maco
 from mcp_client import Mcp
 from rest_checks import REST_CHECKS
 from share_checks import SHARE_CHECKS
+from state_checks import STATE_CHECKS
 from sync_checks import SYNC_CHECKS
-from syncthing_fixture import Syncthing, connect, new_device_id, wait_for
+from sync_pair import differences
+from syncthing_fixture import Syncthing, connect, new_device_id, stop_tree, wait_for
 
 ROOT = TOOLS.parent
 LINUX = sys.platform.startswith("linux")
@@ -309,38 +312,153 @@ def hide_and_show(test):
         assert test.result["status_items"], "no icon in the menu bar"
 
 
+AT_LOGIN = "Start in the tray when I log in"
+
+
+def save_settings(app, mcp, *switches, **limits):
+    """Presses these switches and fills in these limits, then saves. Returns the mark before."""
+    mark = app.mark()
+    mcp.open_dialog(app, "Settings", "Settings")
+    app.wait("autostart", mark)
+    for switch in switches:
+        mcp.act(switch)
+    for field, value in limits.items():
+        wait_for("the limits", lambda: mcp.properties(field).get("accessibleEnabled"))
+        mcp.set_value(field, value)
+    mark = app.mark()
+    mcp.click("Save")
+    app.wait("settings", mark, ok=True)
+    app.wait("dialog", mark, kind="None")
+    return mark
+
+
 @check("checks")
 def about_and_autostart(test):
+    """The switch, also when the system or the user of the system has switched it off."""
     one = test.syncthing()
     app, mcp = test.mcp_app(one)
     app.wait("autostart", on=False)
-    mcp.click("Settings")
-    app.wait("dialog", kind="Settings")
-    box = "Start in the tray when I log in"
+    mcp.open_dialog(app, "Settings", "Settings")
     mcp.find("#MadeWithSlint")
     mcp.screenshot(test.output / f"{test.name}-about.png")
-    for on in (True, False):
-        mark = app.mark()
-        mcp.act(box)
-        app.wait("autostart", mark, on=on)
-        entry = autostart_entry(test.desktop)
-        assert bool(entry) == on, entry
-        assert not on or "--hidden" in entry and "avoska-desktop" in entry, entry
+    mark = app.mark()
+    mcp.click("Cancel")
+    app.wait("dialog", mark, kind="None")
+    assert not autostart_entry(test.desktop)
+    try:
+        for on in (True, False):
+            app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=on)
+            entry = autostart_entry(test.desktop)
+            assert bool(entry) == on, entry
+            assert not on or "--hidden" in entry and "avoska-desktop" in entry, entry
+        # LaunchAgents have no such switch.
+        for switch_off in [] if sys.platform == "darwin" else SWITCHED_OFF:
+            save_settings(app, mcp, AT_LOGIN)
+            app.stop()
+            switch_off(test.desktop)
+            before = autostart_entry(test.desktop), is_approved()
+            app, mcp = test.mcp_app(one)
+            app.wait("autostart", on=False)
+            assert (autostart_entry(test.desktop), is_approved()) == before, "the choice of the system was changed"
+            app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=True)
+            assert is_approved() in (None, 2), is_approved()
+            app.wait("autostart", save_settings(app, mcp, AT_LOGIN), on=False)
+    finally:
+        if sys.platform == "win32":
+            forget_autostart()
+
+
+ENTRY = "avoska-desktop-e2e"
+RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APPROVED = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 
 def autostart_entry(desktop):
-    name = "avoska-desktop-e2e"
     home = Path(desktop.home.name)
     if sys.platform == "win32":
-        import winreg
-        try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
-                return winreg.QueryValueEx(key, name)[0]
-        except FileNotFoundError:
-            return None
-    path = home / (f"Library/LaunchAgents/{name}.plist" if sys.platform == "darwin"
-                   else f".config/autostart/{name}.desktop")
+        return registry_value(RUN)
+    path = home / (f"Library/LaunchAgents/{ENTRY}.plist" if sys.platform == "darwin"
+                   else f".config/autostart/{ENTRY}.desktop")
     return path.read_text(encoding="utf-8") if path.exists() else None
+
+
+def registry_value(path):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+            return winreg.QueryValueEx(key, ENTRY)[0]
+    except FileNotFoundError:
+        return None
+
+
+def is_approved():
+    """What the Task Manager has about the entry: 2 is on and 3 is off."""
+    value = registry_value(APPROVED) if sys.platform == "win32" else None
+    return value and value[0]
+
+
+def switched_off_by_the_task_manager(_desktop):
+    import winreg
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, APPROVED) as key:
+        # The time when it was switched off follows.
+        winreg.SetValueEx(key, ENTRY, 0, winreg.REG_BINARY, b"\x03\0\0\0" + bytes(range(1, 9)))
+
+
+def forget_autostart():
+    import winreg
+    for path in (RUN, APPROVED):
+        with contextlib.suppress(FileNotFoundError), winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                                                                    winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, ENTRY)
+
+
+def switched_off_by(line):
+    def switch_off(desktop):
+        path = Path(desktop.home.name) / f".config/autostart/{ENTRY}.desktop"
+        path.write_text(path.read_text(encoding="utf-8") + line + "\n", encoding="utf-8")
+    return switch_off
+
+
+SWITCHED_OFF = ([switched_off_by_the_task_manager] if sys.platform == "win32" else
+                [switched_off_by("Hidden=true"), switched_off_by("X-GNOME-Autostart-enabled=false")])
+
+
+@check("checks", lambda kind: kind == "win32")
+def name_in_the_task_manager(test):
+    """Windows takes it from the program."""
+    text = run(["powershell", "-NoProfile", "-Command", "(Get-Item $env:APP).VersionInfo.FileDescription"],
+               env={**os.environ, "APP": str(test.options.app)}, timeout=60)
+    assert text.strip() == "Avoska", text
+
+
+@check("checks")
+def limits_and_notifications(test):
+    """Only what was edited is sent, and there is no notification when they are off."""
+    one, _two = test.small_folders()
+    one.request("PATCH", "/rest/config/options", {"maxSendKbps": 77, "limitBandwidthInLan": True})
+    app, mcp = test.mcp_app(one)
+    before = one.get("/rest/config")
+    save_settings(app, mcp, "Show notifications", Receiving="512")
+    assert differences(before, one.get("/rest/config")) == ["/options/maxRecvKbps"]
+    assert one.get("/rest/config/options")["maxRecvKbps"] == 512
+    save_settings(app, mcp, Receiving="0", Sending="0")
+    after = one.get("/rest/config/options")
+    assert (after["maxRecvKbps"], after["maxSendKbps"], after["limitBandwidthInLan"]) == (0, 0, True), after
+    app.stop()
+    app, mcp = test.mcp_app(one)
+    (test.dir / "files/.stfolder").rename(test.dir / "marker")
+    one.scan("family", has_error=True)
+    app.wait("tray", kind="Error")
+    if not on_linux(test.desktop.kind):
+        return
+    time.sleep(1)
+    assert "{" not in test.desktop.notifications.read_text()
+    (test.dir / "marker").rename(test.dir / "files/.stfolder")
+    one.scan("family")
+    save_settings(app, mcp, "Show notifications")
+    (test.dir / "files/.stfolder").rename(test.dir / "marker")
+    one.scan("family", has_error=True)
+    wait_for("the notification", lambda: "Family archive" in test.desktop.notifications.read_text())
 
 
 @check("checks")
@@ -546,7 +664,7 @@ def language(test):
 # Checks of the files on two devices, see sync_checks.py. They look at the disk and reach the window
 # through the MCP server, so on Linux one of the two sessions is enough.
 CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland")
-                     for name, function in SYNC_CHECKS + CONNECT_CHECKS + SHARE_CHECKS]
+                     for name, function in SYNC_CHECKS + CONNECT_CHECKS + SHARE_CHECKS + STATE_CHECKS]
 # Checks without a window, see rest_checks.py. They belong to the suite `checks`.
 REST = [(name, function, lambda kind: True) for name, function in REST_CHECKS]
 
@@ -704,6 +822,13 @@ def tray_menu(test):
     app = test.ready(one)
     desktop = test.desktop
     assert "Up to date" in desktop.tray_menu() and desktop.tray_property("Title") == "Avoska"
+    for name in ("a_b & c.txt", "plan 2.txt", "last.txt"):
+        (test.dir / "files" / name).write_text(name, encoding="utf-8")
+        one.scan("family")
+    changes = [f"{name} · changed here" for name in ("last.txt", "plan 2.txt", "a_b & c.txt")]
+    wait_for("the last changes in the menu", lambda: changes == [
+        label for label in desktop.tray_menu() if " · " in label])
+    assert not any(desktop.tray_menu()[label][1] for label in changes), "they lead nowhere"
     desktop.choose_in_tray("Pause syncing")
     app.wait("tray", kind="Paused")
     own = one.id()
@@ -755,6 +880,47 @@ def hidden_start_before_the_tray(test):
     app.wait("window", state="hidden")
     desktop.tray_item()
     assert not desktop.window(app)
+
+
+@check("checks", on_linux)
+def login(test):
+    """What a desktop starts at login, before Syncthing and the tray are there. The program is in a
+    directory whose name needs the rules of a desktop entry, but has no %: GLib does not find such a program."""
+    one = test.syncthing()
+    program = test.dir / "a b\\$HOME `f` \"c\"" / "avoska"
+    program.parent.mkdir()
+    shutil.copy2(test.options.mcp_app, program)
+    mcp = Mcp()
+    app = test.app(one, binary=program, more_env=mcp.env)
+    app.wait("ready", port=one.port)
+    save_settings(app, mcp.connect(), AT_LOGIN)
+    app.stop()
+    one.stop()
+    desktop = test.desktop
+    entry = Path(desktop.home.name) / f".config/autostart/{ENTRY}.desktop"
+    run(["desktop-file-validate", str(entry)])
+    icon = re.search("^Icon=(.*)$", entry.read_text(encoding="utf-8"), re.M)[1]
+    assert Path(icon).read_bytes() == (ROOT / "ui/icons/app.png").read_bytes()
+
+    def started():
+        return [process for process in psutil.process_iter(["exe"]) if process.info["exe"] == str(program)]
+    test.at_end.append(lambda: [stop_tree(process) for process in started()])
+    desktop.stop_watcher()
+    try:
+        # Only the entry says that it starts without a window.
+        given = {"AVOSKA_LANGUAGE": "en", "AVOSKA_INSTANCE": "e2e", "AVOSKA_SYNCTHING_HOME": str(one.home)}
+        subprocess.run(["gio", "launch", str(entry)], env=desktop.env | given, check=True, timeout=20,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        process, = wait_for("the application", started)
+        time.sleep(3)
+        assert not desktop.window(None) and not desktop.is_minimized()
+    finally:
+        desktop.start_watcher()
+    wait_for("the tray icon", desktop.tray_items, 40)
+    assert "Syncthing is not running" in desktop.tray_menu(), desktop.tray_menu()
+    one.start()
+    wait_for("the connection", lambda: "Up to date" in desktop.tray_menu(), 60)
+    assert not desktop.window(None) and process.is_running()
 
 
 @check("checks", on_linux)
@@ -1046,6 +1212,13 @@ def idle(test):
     app = test.ready(one)
     test.screenshot("window")
     phases = [idle_sample(test, one, app, "window")]
+    # From the table back to the tabs, over the buttons between them.
+    test.desktop.activate(app)
+    for key in ("shift+Tab",) * 6:
+        test.desktop.key(key)
+    press(test.desktop, app, "Return", "tab", tab="History")
+    test.screenshot("history")
+    phases.append(idle_sample(test, one, app, "history"))
     test.close_window(app)
     phases.append(idle_sample(test, one, app, "tray"))
     for result in phases:

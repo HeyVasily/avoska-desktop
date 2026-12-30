@@ -12,6 +12,10 @@ KEYS = {"Up": "\uf700", "Down": "\uf701", "Left": "\uf702", "Right": "\uf703", "
         "PageUp": "\uf72c", "PageDown": "\uf72d", "Tab": "\t", "space": " ", "Return": "\n", "Escape": "\x1b"}
 
 
+class Gone(AssertionError):
+    """The window has replaced the element since it was found."""
+
+
 class Mcp:
     def __init__(self):
         self.port = free_port()
@@ -31,7 +35,8 @@ class Mcp:
         reply = self.answer(tool, json.dumps(body).encode())
         result = reply.get("result")
         if result is None or result.get("isError"):
-            raise AssertionError(f"{tool}: {json.dumps(reply)[:300]}")
+            text = json.dumps(reply)
+            raise (Gone if "element that was destroyed" in text else AssertionError)(f"{tool}: {text[:300]}")
         return result["content"][0]
 
     def answer(self, tool, body):
@@ -104,7 +109,10 @@ class Mcp:
 
         def reached():
             for found in self.find_all(label):
-                properties = self.call("get_element_properties", elementHandle=found)
+                try:
+                    properties = self.call("get_element_properties", elementHandle=found)
+                except Gone:
+                    return None
                 seen.clear()
                 # What is false or empty is not in the answer.
                 seen.update({name: properties.get(f"accessible{name.capitalize()}") or type(value)()

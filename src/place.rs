@@ -71,9 +71,36 @@ pub fn has_files(directory: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Whether the directory has the marker of the folder with this ID. The usual marker is a directory
+/// with a text that names the folder; older ones, and those with another name, say nothing.
+pub fn has_marker(directory: &Path, marker: &str, folder: &str) -> bool {
+    let marker = directory.join(marker);
+    let Ok(entries) = marker.read_dir() else { return marker.is_file() };
+    let texts = entries.flatten().filter_map(|it| std::fs::read_to_string(it.path()).ok());
+    let mut named = texts.flat_map(|text| {
+        let names = text.lines().filter_map(|it| it.strip_prefix("folderID: "));
+        names.map(|it| it == folder).collect::<Vec<_>>()
+    });
+    named.all(|is_this| is_this)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_marker_can_belong_to_another_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let has = |folder| has_marker(dir.path(), ".stfolder", folder);
+        assert!(!has("a"));
+        let marker = dir.path().join(".stfolder");
+        std::fs::create_dir(&marker).unwrap();
+        assert!(has("a") && has("b"), "made by an older Syncthing");
+        std::fs::write(marker.join("syncthing-folder-1.txt"), "# Text\n\nfolderID: a\n").unwrap();
+        assert!(has("a") && !has("b"));
+        std::fs::write(dir.path().join("file"), "").unwrap();
+        assert!(has_marker(dir.path(), "file", "a"));
+    }
 
     #[test]
     fn a_name_from_another_device_is_one_plain_name() {

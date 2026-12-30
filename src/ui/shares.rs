@@ -3,6 +3,7 @@
 
 use super::devices::limited;
 use super::dialogs::Dialog;
+use super::issues::has_issue;
 use super::{Ui, with};
 use crate::display;
 use crate::edit::{Answer, FolderChange, NewFolder};
@@ -209,6 +210,12 @@ impl Ui {
                     self.go_back();
                 }
             }
+            (DialogKind::Problem | DialogKind::Conflict, _) => {
+                let has_issue = has_issue(&self.shared.state(), dialog);
+                if !has_issue {
+                    self.close_dialog();
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -250,6 +257,9 @@ impl Ui {
     /// Yes to the question of the dialog.
     fn confirm(&self) {
         let Some(dialog) = self.dialog.borrow().clone() else { return };
+        if dialog.kind == DialogKind::Conflict {
+            return self.hide_conflicts(&dialog);
+        }
         let device = dialog.device;
         let change = match dialog.kind {
             DialogKind::StopShare => {
@@ -258,6 +268,11 @@ impl Ui {
             DialogKind::RevokeOffer => FolderChange::Revoke { device },
             DialogKind::RemoveFolder => FolderChange::Remove,
             DialogKind::ResumeFolder => FolderChange::Resume,
+            DialogKind::Problem => {
+                let Some(folder) = dialog.folder else { return };
+                self.ask(|_| Command::CheckFolder { folder });
+                return;
+            }
             DialogKind::UseDirectory => {
                 let Some(new) = dialog.new else { return };
                 return self.save_new(NewFolder { with_files: true, ..new });
@@ -322,17 +337,17 @@ impl Ui {
         }
     }
 
-    fn change_folder(&self, folder: FolderRef, change: FolderChange) {
+    pub fn change_folder(&self, folder: FolderRef, change: FolderChange) {
         self.ask(|_| Command::ChangeFolder { folder, change });
     }
 
     /// The open dialog, if it is one of these.
-    fn dialog_of(&self, kinds: &[DialogKind]) -> Option<Dialog> {
+    pub fn dialog_of(&self, kinds: &[DialogKind]) -> Option<Dialog> {
         self.dialog.borrow().clone().filter(|it| kinds.contains(&it.kind))
     }
 
     /// Sends the command that belongs to the open dialog, or to the table. One change at a time.
-    fn ask(&self, command: impl FnOnce(String) -> Command) {
+    pub fn ask(&self, command: impl FnOnce(String) -> Command) {
         let data = self.data();
         let is_connected = self.shared.state().conn == ConnState::Connected;
         if !is_connected || data.get_changing() {
@@ -361,12 +376,13 @@ impl Ui {
             FolderChange::Stop { .. } => "stop",
             FolderChange::SetMode { to, .. } => folder_type(*to),
             FolderChange::Resume => "resume",
+            FolderChange::Move { .. } => "move",
             FolderChange::Remove => "remove",
         };
         statelog::log("folder", || json!({ "action": action, "ok": done.is_ok() }));
         self.answered(done, |ui| match change {
             FolderChange::Share { .. } | FolderChange::SetMode { .. } => {}
-            FolderChange::Remove => ui.close_dialog(),
+            FolderChange::Remove | FolderChange::Move { .. } => ui.close_dialog(),
             _ => ui.go_back(),
         });
     }
@@ -392,7 +408,7 @@ impl Ui {
 
     /// Shows the outcome of what was asked for last. `next` is for the dialog that has asked: one that
     /// was opened since, even for the same folder, is another question and stays.
-    fn answered(&self, done: Result<Option<Problem>, Problem>, next: impl FnOnce(&Self)) {
+    pub fn answered(&self, done: Result<Option<Problem>, Problem>, next: impl FnOnce(&Self)) {
         let has_asked = || {
             let open = self.dialog.borrow().as_ref().map(|it| it.number);
             open.is_some() && open == self.asked.get()

@@ -1,13 +1,15 @@
-import { AboutSlint, ListView } from "std-widgets.slint";
+import { ListView } from "std-widgets.slint";
 import { CellData, CellLock, CellState, ConnState, DeviceRow, DialogKind, FolderMode, FolderRow, RowState } from "types.slint";
 import { Data } from "data.slint";
 import { Icons, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
-import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, IdBox, Label, Line, Link, Note, Paragraph, RowBtn, SubTitle, Toggle } from "controls.slint";
+import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, IdBox, Label, Line, Link, Note, Paragraph, RowBtn, SubTitle } from "controls.slint";
 import { CellMark, StateLabel } from "matrix.slint";
 import { CursorList } from "lists.slint";
 import { AddFolderBody, FolderButtons, ModeBox, OfferBody, QuestionBody, QuestionButtons } from "share.slint";
 import { TreeView } from "tree.slint";
+import { ConflictBody, IssueButtons, ProblemBody } from "issues.slint";
+import { SettingsBody, SettingsButtons } from "settings.slint";
 import { ConnectBody, ConnectButtons, InboxBody, MyId, Names, PeerButtons, RemoveBody, RequestBody, VerifyBody } from "connect.slint";
 
 // Where the folder of a dialog is shared, or what the device of a dialog shares.
@@ -103,6 +105,13 @@ component FolderBody inherits VerticalLayout {
             folder: root.folder;
             font-size: 14px;
             horizontal-stretch: 0;
+        }
+        if root.folder.state == RowState.error || root.folder.state == RowState.conflict: VerticalLayout {
+            alignment: center;
+            Link {
+                text: @tr("Details");
+                clicked => { Data.open-issue(Data.subject); }
+            }
         }
     }
     if root.folder.state == RowState.error: Paragraph {
@@ -338,35 +347,6 @@ component FilesBody inherits VerticalLayout {
     }
 }
 
-component SettingsBody inherits VerticalLayout {
-    spacing: 6px;
-    Toggle {
-        text: @tr("Start in the tray when I log in");
-        enabled: Data.autostart-known;
-        checked: Data.autostart;
-        toggled(on) => { Data.autostart-toggled(on); }
-        init => { self.take-focus(); }
-    }
-    Line { }
-    Rectangle { height: 8px; }
-    SubTitle { text: @tr("About"); }
-    Text {
-        text: @tr("Avoska Desktop {}", Data.app-version);
-        color: Theme.ink;
-    }
-    Paragraph { text: @tr("Desktop client for Syncthing, licensed under MPL-2.0."); }
-    Paragraph {
-        text: Data.syncthing-version == "" ? @tr("Syncthing: not connected") : @tr("Syncthing {}", Data.syncthing-version);
-    }
-    HorizontalLayout {
-        alignment: start;
-        AboutSlint {
-            width: 150px;
-            height: 116px;
-        }
-    }
-}
-
 // What went wrong, until it is dismissed.
 export component MessageBar inherits Rectangle {
     border-radius: 8px;
@@ -409,7 +389,11 @@ export component DialogCard inherits Rectangle {
     private property <bool> asking: root.kind == DialogKind.stop-share || root.kind == DialogKind.revoke-offer
         || root.kind == DialogKind.remove-folder || root.kind == DialogKind.resume-folder || root.kind == DialogKind.use-directory;
     private property <bool> placing: root.kind == DialogKind.add-folder || root.kind == DialogKind.offer;
-    private property <string> title: root.kind == DialogKind.folder || root.kind == DialogKind.files ? Data.folders[Data.subject].label
+    private property <bool> about-issue: root.kind == DialogKind.problem || root.kind == DialogKind.conflict;
+    private property <string> title: root.kind == DialogKind.folder ? Data.folders[Data.subject].label
+        : root.kind == DialogKind.files ? @tr("Sync on this computer")
+        : root.kind == DialogKind.conflict ? @tr("Two versions of a file")
+        : root.kind == DialogKind.problem ? (Data.folders[Data.subject].missing ? @tr("Folder not found") : @tr("Problem with the folder"))
         : root.kind == DialogKind.device ? Data.devices[Data.subject].name
         : root.kind == DialogKind.add-folder ? @tr("Add a folder")
         : root.kind == DialogKind.own-device ? Data.own-name
@@ -426,7 +410,7 @@ export component DialogCard inherits Rectangle {
         : root.kind == DialogKind.use-directory ? @tr("Use this directory?")
         : root.kind == DialogKind.edit-device ? @tr("Name and owner") : @tr("Settings");
 
-    width: min(root.space-x, root.wide ? 590px : 500px);
+    width: min(root.space-x, root.wide ? 590px : root.kind == DialogKind.problem ? 540px : 500px);
     height: root.kind == DialogKind.files ? min(root.space-y, 740px) : min(root.space-y, card.preferred-height);
     border-radius: 15px;
     border-width: 1px;
@@ -465,6 +449,10 @@ export component DialogCard inherits Rectangle {
                     source: root.kind == DialogKind.stop-share ? Icons.sync
                         : root.kind == DialogKind.revoke-offer ? Icons.clock
                         : root.kind == DialogKind.resume-folder ? Icons.play : Icons.folder;
+                }
+                if root.about-issue: Icon {
+                    size: 24px;
+                    source: root.kind == DialogKind.conflict ? Icons.copy : Icons.alert;
                 }
                 if root.kind == DialogKind.own-device: Icon {
                     size: 24px;
@@ -534,6 +522,8 @@ export component DialogCard inherits Rectangle {
             if root.kind == DialogKind.remove-device: RemoveBody { }
             if root.kind == DialogKind.edit-device: Names { }
             if root.kind == DialogKind.settings: SettingsBody { }
+            if root.kind == DialogKind.conflict: ConflictBody { }
+            if root.kind == DialogKind.problem: ProblemBody { }
             if Data.message != "": MessageBar { }
         }
         Line { }
@@ -566,12 +556,20 @@ export component DialogCard inherits Rectangle {
                 enabled: Data.connection == ConnState.connected;
                 clicked => { Data.open-dialog(DialogKind.resume-folder, Data.subject); }
             }
+            if root.kind == DialogKind.files: Label {
+                text: Data.folders[Data.subject].label + " · " + Strings.size-and-files(Data.folders[Data.subject], true);
+                font-size: 13px;
+                color: Theme.sub;
+                horizontal-stretch: 1;
+            }
             // Those about a device or a new folder begin at the left themselves.
-            if !root.about-peer && !root.placing: Rectangle { horizontal-stretch: 1; }
+            if !root.about-peer && !root.placing && !root.about-issue && root.kind != DialogKind.files: Rectangle { horizontal-stretch: 1; }
             if root.connecting: ConnectButtons { }
             if root.about-peer: PeerButtons { }
             if root.asking: QuestionButtons { }
             if root.placing: FolderButtons { }
+            if root.about-issue: IssueButtons { }
+            if root.kind == DialogKind.settings: SettingsButtons { }
             if root.kind == DialogKind.files: Btn {
                 text: @tr("Discard");
                 enabled: Data.selection-dirty && !Data.applying;
@@ -585,7 +583,7 @@ export component DialogCard inherits Rectangle {
             }
             // Not while there is no dialog yet: the button has to be created with its dialog.
             if root.kind != DialogKind.files && root.kind != DialogKind.none && !root.asking && !root.placing
-                && !root.about-peer && root.kind != DialogKind.connect-near && root.kind != DialogKind.connect-code: Btn {
+                && !root.about-issue && root.kind != DialogKind.settings && !root.about-peer && root.kind != DialogKind.connect-near && root.kind != DialogKind.connect-code: Btn {
                 text: @tr("Done");
                 primary: true;
                 clicked => { Data.close-dialog(); }

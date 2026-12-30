@@ -30,9 +30,17 @@ running already.
 - Declines a request for now, so that the device can ask again, or permanently: then it stays in the
   list of the declined ones, from which it can still be accepted. Removes devices; the files stay on
   both sides. The name and the owner of a device can be changed in its dialog.
-- Pauses and resumes syncing, reports folder errors with a notification, and can start at login.
-  Resuming starts only what was paused here: a device that you have paused in Syncthing stays
-  paused.
+- Lists the latest changes of files: what was changed or deleted, on which device and when. The last
+  three are in the menu of the tray too. The list comes from Syncthing, which remembers the changes
+  since it was started.
+- Says when a file was changed on two devices, so that there are two versions of it, and shows the
+  time and the size of both. It leaves the files alone. The message can be hidden for good.
+- Explains what is wrong with a folder and lists the files that could not be synced. A folder that is
+  not in its place, for example on a disk that is not connected, can be checked again, or you choose
+  the directory to which its files were moved.
+- Pauses and resumes syncing. Resuming starts only what was paused here: a device that you have
+  paused in Syncthing stays paused.
+- The settings have the start at login, the notifications and the limits of the speed.
 
 Encrypted shares are kept as they are but set up in Syncthing's own interface: only there can a
 password be given. A cell that cannot be changed for this reason says so. A folder that another
@@ -48,8 +56,15 @@ application says so, and Apply moves the block back to the end. The application 
 your folders itself: it talks to Syncthing over its local REST API. It only looks whether the
 folder has an ignore file that Syncthing did not report.
 
+The start at login is off until you switch it on. The application then starts in the tray, without a
+window, and waits for the tray and for Syncthing if they come later. The switch shows what the system
+has: an entry that was switched off there, for example in the Task Manager or in the settings of the
+desktop, stays off. On Linux the entry is a file in `~/.config/autostart`, on Windows a value in the
+registry under `Run`, on macOS a LaunchAgent.
+
 Which devices were paused here, and whose they are if you have said so, is kept in `state.json` in
-the configuration directory of the user, such as `~/.config/avoska-desktop`. The names of the owners
+the configuration directory of the user, such as `~/.config/avoska-desktop`, with the hidden
+messages about two versions and the choice about notifications. The names of the owners
 are nowhere else, so other devices do not learn them. Everything else is in Syncthing.
 
 Closing the window leaves the application in the tray. On a desktop without a tray, such as GNOME
@@ -108,8 +123,8 @@ Some of them prove that a folder controlled through the window syncs with an unm
 another device, that the two find together when one of them asks, and that folders are offered,
 accepted and declined. That device runs the same version as this one and then the last 1.x, both on
 loopback addresses only, and the files on the two sides are compared. `tools/sync_pair.py` has the
-two devices for new checks, `tools/sync_checks.py`, `tools/connect_checks.py` and
-`tools/share_checks.py` the checks with the window. `tools/rest_checks.py` has checks without a
+two devices for new checks, `tools/sync_checks.py`, `tools/connect_checks.py`,
+`tools/share_checks.py` and `tools/state_checks.py` the checks with the window. `tools/rest_checks.py` has checks without a
 window of what the application expects from Syncthing; `--session none` runs only them.
 
 On Linux the checks with a window run in their own X11 and Wayland sessions;

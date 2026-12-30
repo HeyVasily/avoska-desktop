@@ -242,6 +242,7 @@ impl Watcher {
         }
         self.load_config(&session, true)?;
         self.load_requests(&session)?;
+        self.load_changes(&session)?;
         self.shared.set_client(Some(session.clone()));
         let mut state = self.shared.state();
         state.conn = ConnState::Connected;
@@ -299,6 +300,13 @@ impl Watcher {
         Ok(())
     }
 
+    fn load_changes(&self, client: &Session) -> Result<(), Error> {
+        if let Some(problem) = edit::load_changes(&self.shared, client)? {
+            (self.notify)(Notice::NotSaved(problem));
+        }
+        Ok(())
+    }
+
     /// None when Syncthing has restarted, events were lost or the application quits, else the error.
     fn follow(&mut self, client: &Session, mut cursor: Cursor) -> Option<Error> {
         let mut pending = false;
@@ -321,7 +329,7 @@ impl Watcher {
                     Err(error) => return Some(error),
                 }
             }
-            let (mut reload, mut requests) = (false, false);
+            let (mut reload, mut requests, mut changes) = (false, false, false);
             for event in &events {
                 if !cursor.advance(event) {
                     return None;
@@ -329,6 +337,8 @@ impl Watcher {
                 let effect = self.shared.state().apply(event);
                 reload |= effect == Effect::ReloadConfig;
                 requests |= effect == Effect::ReloadPending;
+                // A folder that has looked at its files or received some is idle afterwards.
+                changes |= event.kind == "StateChanged" && event.data["to"] == "idle";
                 self.report(effect);
                 log_event(event);
             }
@@ -336,6 +346,9 @@ impl Watcher {
                 return Some(error);
             }
             if requests && let Err(error) = self.load_requests(client) {
+                return Some(error);
+            }
+            if changes && let Err(error) = self.load_changes(client) {
                 return Some(error);
             }
             let changed = pending || !events.is_empty();

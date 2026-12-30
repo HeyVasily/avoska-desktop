@@ -322,14 +322,14 @@ def table_shows_every_state(test, version):
     cell("Archive", "Старый NAS", "Shared, offline")
     cell("Archive", "Tablet", "Shared, offline, added by Старый NAS")
     cell("Archive", "Vault", "Shared, offline, encrypted there")
-    row("Folder broken", "Problem: folder marker missing (this indicates potential data loss, search docs/forum to "
+    row("Folder broken", "No folder: folder marker missing (this indicates potential data loss, search docs/forum to "
         "get information about how to proceed), 0 B · 0 files")
     row("Alone", "Only here, 0 B · 0 files")
     cell("Alone", "Laptop", "Not shared", False)
     cell("Offered", "Laptop", "Offered by this device", False)
     row("Asked", "Waiting for an answer, 0 B · 0 files")
     cell("Asked", "Laptop", "Waiting for an answer")
-    mcp.find("Problem with Folder broken")
+    mcp.find("Folder not found: Folder broken")
     mcp.screenshot(test.output / f"{test.name}-states.png")
 
     # From here on nothing is done in the window.

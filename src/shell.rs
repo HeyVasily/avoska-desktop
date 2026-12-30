@@ -1,4 +1,4 @@
-//! Desktop integration: single instance, tray host, notifications and autostart.
+//! Desktop integration: single instance, tray host, notifications and the start at login.
 
 use interprocess::local_socket::{
     GenericNamespaced, Listener, ListenerOptions, Stream, prelude::*,
@@ -146,32 +146,52 @@ fn send_notification(title: &str, text: &str) -> Result<(), notify_rust::error::
     notify_rust::Notification::new().summary(title).body(text).show().map(drop)
 }
 
-fn auto_launch(app_name: &str) -> Result<auto_launch::AutoLaunch, String> {
-    let path = std::env::current_exe().map_err(|error| error.to_string())?;
-    auto_launch::AutoLaunchBuilder::new()
-        .set_app_name(app_name)
-        .set_app_path(&path.to_string_lossy())
-        .set_args(&["--hidden"])
-        .set_linux_launch_mode(auto_launch::LinuxLaunchMode::XdgAutostart)
-        .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
-        .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
-        .build()
-        .map_err(|error| error.to_string())
+/// The text of a menu entry. The systems take one of these characters for the mark of a shortcut,
+/// unless it is doubled.
+pub fn menu_text(text: &str) -> String {
+    let mark = if cfg!(target_os = "linux") {
+        "_"
+    } else if cfg!(target_os = "windows") {
+        "&"
+    } else {
+        return text.to_owned();
+    };
+    text.replace(mark, &mark.repeat(2))
 }
 
-/// Whether the application starts with the session. An existing entry is written again, because
-/// the application may have been moved since.
-pub fn autostart(app_name: &str) -> Result<bool, String> {
-    let entry = auto_launch(app_name)?;
-    let enabled = entry.is_enabled().map_err(|error| error.to_string())?;
-    if enabled {
-        entry.enable().map_err(|error| error.to_string())?;
+#[cfg(target_os = "linux")]
+pub use crate::autostart::{autostart, set_autostart, update_autostart};
+
+#[cfg(not(target_os = "linux"))]
+mod registered {
+    fn entry(app_name: &str) -> Result<auto_launch::AutoLaunch, String> {
+        let path = std::env::current_exe().map_err(|error| error.to_string())?;
+        auto_launch::AutoLaunchBuilder::new()
+            .set_app_name(app_name)
+            .set_app_path(&path.to_string_lossy())
+            .set_args(&["--hidden"])
+            .set_macos_launch_mode(auto_launch::MacOSLaunchMode::LaunchAgent)
+            .set_windows_enable_mode(auto_launch::WindowsEnableMode::CurrentUser)
+            .build()
+            .map_err(|error| error.to_string())
     }
-    Ok(enabled)
-}
 
-pub fn set_autostart(app_name: &str, on: bool) -> Result<bool, String> {
-    let entry = auto_launch(app_name)?;
-    let done = if on { entry.enable() } else { entry.disable() };
-    done.and_then(|()| entry.is_enabled()).map_err(|error| error.to_string())
+    /// Whether the application starts at login. On Windows this looks also at the switch of the Task
+    /// Manager.
+    pub fn autostart(app_name: &str) -> Result<bool, String> {
+        entry(app_name)?.is_enabled().map_err(|error| error.to_string())
+    }
+
+    pub fn set_autostart(app_name: &str, on: bool) -> Result<(), String> {
+        let entry = entry(app_name)?;
+        let done = if on { entry.enable() } else { entry.disable() };
+        done.map_err(|error| error.to_string())
+    }
+
+    /// Writes the entry again, because the program may have been moved. One that is off stays off.
+    pub fn update_autostart(app_name: &str) -> Result<(), String> {
+        if autostart(app_name)? { set_autostart(app_name, true) } else { Ok(()) }
+    }
 }
+#[cfg(not(target_os = "linux"))]
+pub use registered::{autostart, set_autostart, update_autostart};

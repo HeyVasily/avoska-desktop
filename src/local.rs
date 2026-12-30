@@ -1,6 +1,8 @@
-//! What this application remembers itself: which devices it has paused, and whose the devices are.
+//! What this application remembers itself: which devices it has paused, whose the devices are, which
+//! conflicts the user has hidden and whether there are notifications.
 //! All other settings are Syncthing's.
 
+use crate::changes::Conflict;
 use crate::problem::{Msg, Problem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const VERSION: u32 = 1;
+const MOST_CONFLICTS: usize = 1000;
 
 /// The devices that were paused here and are paused since, for each Syncthing by its own ID.
 pub type Paused = BTreeMap<String, BTreeSet<String>>;
@@ -15,13 +18,27 @@ pub type Paused = BTreeMap<String, BTreeSet<String>>;
 /// Who a device belongs to, by its ID. Without an entry nobody has said.
 pub type Owners = BTreeMap<String, String>;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct Data {
     version: u32,
-    #[serde(default)]
     paused: Paused,
-    #[serde(default)]
     owners: Owners,
+    notifications: bool,
+    /// The conflicts that are not shown any more, the last hidden one at the end.
+    dismissed_conflicts: Vec<Conflict>,
+}
+
+impl Default for Data {
+    fn default() -> Self {
+        Self {
+            version: 0,
+            paused: Paused::default(),
+            owners: Owners::default(),
+            notifications: true,
+            dismissed_conflicts: Vec::new(),
+        }
+    }
 }
 
 /// The file of the application. Without a path nothing can be saved.
@@ -65,7 +82,7 @@ impl Local {
     /// Writes the file if it says something else.
     pub fn save(&mut self, mut paused: Paused) -> Result<(), Problem> {
         paused.retain(|_, devices| !devices.is_empty());
-        self.store(Data { version: VERSION, paused, owners: self.data.owners.clone() })
+        self.store(Data { paused, ..self.data.clone() })
     }
 
     pub fn owners(&self) -> &Owners {
@@ -74,7 +91,7 @@ impl Local {
 
     /// An empty name removes the entry.
     pub fn set_owner(&mut self, device: &str, owner: &str) -> Result<(), Problem> {
-        let mut data = Data { version: VERSION, ..self.data.clone() };
+        let mut data = self.data.clone();
         if owner.is_empty() {
             data.owners.remove(device);
         } else {
@@ -83,8 +100,39 @@ impl Local {
         self.store(data)
     }
 
+    pub fn notifications(&self) -> bool {
+        self.data.notifications
+    }
+
+    pub fn set_notifications(&mut self, notifications: bool) -> Result<(), Problem> {
+        self.store(Data { notifications, ..self.data.clone() })
+    }
+
+    pub fn dismissed(&self) -> &[Conflict] {
+        &self.data.dismissed_conflicts
+    }
+
+    /// Remembers that these are hidden. The oldest ones go when there are too many.
+    pub fn dismiss(&mut self, conflicts: Vec<Conflict>) -> Result<(), Problem> {
+        let mut data = self.data.clone();
+        let all = &mut data.dismissed_conflicts;
+        all.retain(|it| !conflicts.contains(it));
+        all.extend(conflicts);
+        all.drain(..all.len().saturating_sub(MOST_CONFLICTS));
+        self.store(data)
+    }
+
+    /// The files are gone, so there is nothing to hide.
+    pub fn forget_conflicts(&mut self, gone: &[Conflict]) -> Result<(), Problem> {
+        let mut data = self.data.clone();
+        data.dismissed_conflicts.retain(|it| !gone.contains(it));
+        self.store(data)
+    }
+
     fn store(&mut self, data: Data) -> Result<(), Problem> {
-        if (&data.paused, &data.owners) == (&self.data.paused, &self.data.owners) {
+        let data = Data { version: VERSION, ..data };
+        // A file that is not there yet has no version.
+        if data == (Data { version: VERSION, ..self.data.clone() }) {
             return Ok(());
         }
         if let Some(error) = &self.unreadable {
@@ -190,6 +238,28 @@ mod tests {
         let local = Local::load(Some(path));
         assert_eq!(local.paused(), &paused(&[("ONE", &["B"])]));
         assert_eq!(local.owners(), &Owners::from([("A".into(), "Аня".into())]));
+    }
+
+    #[test]
+    fn hidden_conflicts_and_notifications_are_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let copy = |it: usize| Conflict { folder: "f".into(), path: it.to_string() };
+        // A file from before there was any of it.
+        std::fs::write(&path, r#"{"version": 1, "owners": {"A": "Mark"}}"#).unwrap();
+        let mut local = Local::load(Some(path.clone()));
+        assert!(local.notifications() && local.dismissed().is_empty());
+        local.set_notifications(false).unwrap();
+        local.dismiss((0..MOST_CONFLICTS).map(copy).collect()).unwrap();
+        local.dismiss(vec![copy(5), copy(MOST_CONFLICTS)]).unwrap();
+        let mut local = Local::load(Some(path.clone()));
+        assert!(!local.notifications() && local.owners().contains_key("A"));
+        let hidden = local.dismissed();
+        assert_eq!(hidden.len(), MOST_CONFLICTS);
+        assert_eq!((&hidden[0], &hidden[999]), (&copy(1), &copy(1000)));
+        assert!(hidden.contains(&copy(5)));
+        local.forget_conflicts(&[copy(1), copy(7)]).unwrap();
+        assert_eq!(Local::load(Some(path)).dismissed().len(), MOST_CONFLICTS - 2);
     }
 
     #[test]

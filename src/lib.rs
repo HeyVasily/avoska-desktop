@@ -1,6 +1,9 @@
 //! Desktop client for a running Syncthing: the application lives in this library so that the
 //! tests can use the same code as the binary.
 
+#[cfg(target_os = "linux")]
+pub mod autostart;
+pub mod changes;
 pub mod client;
 pub mod display;
 pub mod edit;
