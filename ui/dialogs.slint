@@ -3,27 +3,10 @@ import { CellData, CellState, ConnState, DeviceRow, DialogKind, FolderMode, Fold
 import { Data } from "data.slint";
 import { Icons, Theme } from "theme.slint";
 import { Strings } from "strings.slint";
-import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, Label, Line, Link, Paragraph, RowBtn, Toggle } from "controls.slint";
+import { Btn, DeviceIcon, FocusFrame, Icon, IconBtn, IdBox, Label, Line, Link, Note, Paragraph, RowBtn, SubTitle, Toggle } from "controls.slint";
 import { CellMark, StateLabel } from "matrix.slint";
 import { TreeView } from "tree.slint";
-
-component SubTitle inherits Text {
-    color: Theme.ink;
-    font-size: 16px;
-    font-weight: 700;
-}
-
-component Note inherits Rectangle {
-    in property <string> text;
-    border-radius: 8px;
-    background: Theme.soft;
-    VerticalLayout {
-        padding: 12px;
-        padding-left: 14px;
-        padding-right: 14px;
-        Paragraph { text: root.text; }
-    }
-}
+import { ConnectBody, ConnectButtons, InboxBody, MyId, Names, PeerButtons, RemoveBody, RequestBody, VerifyBody } from "connect.slint";
 
 // Where the folder of a dialog is shared, or what the device of a dialog shares. Only for reading.
 component ShareRow inherits Rectangle {
@@ -100,26 +83,9 @@ component ShareList inherits Rectangle {
 component IdRow inherits HorizontalLayout {
     in property <string> id;
     spacing: 12px;
-    Rectangle {
+    box := IdBox {
         horizontal-stretch: 1;
-        border-radius: 8px;
-        border-width: 1px;
-        border-color: field.has-focus ? Theme.blue : Theme.line;
-        background: Theme.soft;
-        VerticalLayout {
-            padding: 10px;
-            padding-left: 14px;
-            padding-right: 14px;
-            field := TextInput {
-                text: root.id;
-                read-only: true;
-                color: Theme.ink;
-                font-size: 14px;
-                // The groups fill two lines.
-                wrap: word-wrap;
-                accessible-label: @tr("Device ID");
-            }
-        }
+        id: root.id;
     }
     VerticalLayout {
         alignment: center;
@@ -128,10 +94,7 @@ component IdRow inherits HorizontalLayout {
             label: @tr("Copy device ID");
             icon: Icons.copy;
             has-icon: true;
-            clicked => {
-                field.select-all();
-                field.copy();
-            }
+            clicked => { box.copy(); }
         }
     }
 }
@@ -255,8 +218,9 @@ component DeviceBody inherits VerticalLayout {
         height: 32px;
         spacing: 12px;
         Text {
-            text: Strings.device-detail(root.device) != "" ? Strings.device-detail(root.device)
-                : Strings.folder-count(root.device.folders);
+            text: (root.device.owner != "" ? root.device.owner + " · " : "")
+                + (Strings.device-detail(root.device) != "" ? Strings.device-detail(root.device)
+                : Strings.folder-count(root.device.folders));
             color: Theme.sub;
             overflow: elide;
             horizontal-stretch: 1;
@@ -265,7 +229,8 @@ component DeviceBody inherits VerticalLayout {
         Text {
             text: Strings.device-state(root.device);
             font-weight: 600;
-            color: !root.device.connected || root.device.paused ? Theme.sub
+            color: Strings.is-expected(root.device) ? Theme.blue
+                : !root.device.connected || root.device.paused ? Theme.sub
                 : root.device.percent < 100 ? Theme.blue : Theme.green;
             vertical-alignment: center;
         }
@@ -275,7 +240,11 @@ component DeviceBody inherits VerticalLayout {
     }
     if !root.device.connected && !root.device.paused: VerticalLayout {
         padding-top: 6px;
-        Note { text: @tr("Files are synced when both devices are online at the same time."); }
+        Note {
+            text: root.device.seen ? @tr("Files are synced when both devices are online at the same time.")
+                : root.device.accepted ? @tr("The request is accepted. The device connects by itself.")
+                : @tr("On that device, accept the request from {}. Both devices have to be online.", Data.own-name);
+        }
     }
     Rectangle { height: 12px; }
     IdRow { id: root.device.id; }
@@ -362,12 +331,6 @@ component AddFolderBody inherits VerticalLayout {
     Note { text: @tr("Next, choose the directory. It is on this computer only until it is shared with a device."); }
 }
 
-component OwnDeviceBody inherits VerticalLayout {
-    spacing: 14px;
-    Paragraph { text: @tr("Enter this ID on another device to connect it with this computer."); }
-    IdRow { id: Data.own-id; }
-}
-
 component SettingsBody inherits VerticalLayout {
     spacing: 6px;
     Toggle {
@@ -429,12 +392,22 @@ export component DialogCard inherits Rectangle {
     in property <length> space-x;
     in property <length> space-y;
     private property <DialogKind> kind: Data.dialog;
-    private property <bool> wide: root.kind == DialogKind.folder || root.kind == DialogKind.device || root.kind == DialogKind.files
-        || root.kind == DialogKind.own-device;
+    private property <bool> wide: root.kind == DialogKind.folder || root.kind == DialogKind.device || root.kind == DialogKind.files;
+    private property <bool> connecting: root.kind == DialogKind.connect-near || root.kind == DialogKind.connect-code
+        || root.kind == DialogKind.connect-mine;
+    // The dialogs whose steps have more than one button
+    private property <bool> about-peer: root.kind == DialogKind.verify || root.kind == DialogKind.request
+        || root.kind == DialogKind.remove-device || root.kind == DialogKind.edit-device;
     private property <string> title: root.kind == DialogKind.folder || root.kind == DialogKind.files ? Data.folders[Data.subject].label
         : root.kind == DialogKind.device ? Data.devices[Data.subject].name
         : root.kind == DialogKind.add-folder ? @tr("Add a folder")
-        : root.kind == DialogKind.own-device ? Data.own-name : @tr("Settings");
+        : root.kind == DialogKind.own-device ? Data.own-name
+        : root.connecting ? @tr("Connect a device")
+        : root.kind == DialogKind.verify ? @tr("Check the device")
+        : root.kind == DialogKind.inbox ? @tr("Inbox")
+        : root.kind == DialogKind.request ? @tr("Connection request")
+        : root.kind == DialogKind.remove-device ? @tr("Remove the device?")
+        : root.kind == DialogKind.edit-device ? @tr("Name and owner") : @tr("Settings");
 
     width: min(root.space-x, root.wide ? 590px : 500px);
     height: root.kind == DialogKind.files ? min(root.space-y, 740px) : min(root.space-y, card.preferred-height);
@@ -477,6 +450,14 @@ export component DialogCard inherits Rectangle {
                 if root.kind == DialogKind.own-device: Icon {
                     size: 24px;
                     source: Icons.laptop;
+                }
+                if root.connecting || root.about-peer: Icon {
+                    size: 24px;
+                    source: Icons.pc;
+                }
+                if root.kind == DialogKind.inbox: Icon {
+                    size: 23px;
+                    source: Icons.inbox;
                 }
                 if root.kind == DialogKind.settings: Icon {
                     size: 23px;
@@ -524,7 +505,13 @@ export component DialogCard inherits Rectangle {
             if root.kind == DialogKind.device: DeviceBody { }
             if root.kind == DialogKind.files: FilesBody { }
             if root.kind == DialogKind.add-folder: AddFolderBody { }
-            if root.kind == DialogKind.own-device: OwnDeviceBody { }
+            if root.kind == DialogKind.own-device: MyId { }
+            if root.connecting: ConnectBody { }
+            if root.kind == DialogKind.verify: VerifyBody { }
+            if root.kind == DialogKind.inbox: InboxBody { }
+            if root.kind == DialogKind.request: RequestBody { }
+            if root.kind == DialogKind.remove-device: RemoveBody { }
+            if root.kind == DialogKind.edit-device: Names { }
             if root.kind == DialogKind.settings: SettingsBody { }
             if Data.message != "": MessageBar { }
         }
@@ -536,7 +523,21 @@ export component DialogCard inherits Rectangle {
             padding-top: (self.height - (Theme.compact ? 35px : 37px)) / 2;
             padding-bottom: self.padding-top;
             spacing: 12px;
-            Rectangle { horizontal-stretch: 1; }
+            if root.kind == DialogKind.device: Btn {
+                text: @tr("Remove device");
+                danger: true;
+                enabled: Data.connection == ConnState.connected;
+                clicked => { Data.open-dialog(DialogKind.remove-device, Data.subject); }
+            }
+            if root.kind == DialogKind.device: Btn {
+                text: @tr("Name and owner");
+                enabled: Data.connection == ConnState.connected;
+                clicked => { Data.open-dialog(DialogKind.edit-device, Data.subject); }
+            }
+            // Those about a device begin at the left themselves.
+            if !root.about-peer: Rectangle { horizontal-stretch: 1; }
+            if root.connecting: ConnectButtons { }
+            if root.about-peer: PeerButtons { }
             if root.kind == DialogKind.files: Btn {
                 text: @tr("Discard");
                 enabled: Data.selection-dirty && !Data.applying;
@@ -559,7 +560,8 @@ export component DialogCard inherits Rectangle {
                 clicked => { Data.pick-folder(); }
             }
             // Not while there is no dialog yet: the button has to be created with its dialog.
-            if root.kind != DialogKind.files && root.kind != DialogKind.add-folder && root.kind != DialogKind.none: Btn {
+            if root.kind != DialogKind.files && root.kind != DialogKind.add-folder && root.kind != DialogKind.none
+                && !root.about-peer && root.kind != DialogKind.connect-near && root.kind != DialogKind.connect-code: Btn {
                 text: @tr("Done");
                 primary: true;
                 clicked => { Data.close-dialog(); }

@@ -1,7 +1,7 @@
 //! Text that other devices or Syncthing have written, made safe to show.
 
 /// Longer than any name of a file, so that only texts of an unusual length are cut.
-const LIMIT: usize = 500;
+pub const LIMIT: usize = 500;
 
 /// One line without control characters and without those that change the direction of the text
 /// around them. Only for the eye and the screen reader: requests need the original.

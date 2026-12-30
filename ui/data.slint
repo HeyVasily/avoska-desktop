@@ -1,4 +1,4 @@
-import { Banner, ConnState, DeviceRow, DialogKind, FolderRow, Msg, PauseAction, Size, TreeRow } from "types.slint";
+import { Banner, ConnState, DeviceRow, DialogKind, FolderRow, Msg, PauseAction, Peer, Size, TreeRow } from "types.slint";
 
 // What Rust shows in the window, and what the window asks of Rust.
 export global Data {
@@ -26,6 +26,23 @@ export global Data {
     in-out property <string> new-folder-name;
     in property <bool> adding;
 
+    // Devices that want to connect, and those that were declined
+    in property <[Peer]> requests;
+    in property <[Peer]> declined;
+    in property <[Peer]> nearby;
+    // There was an answer about the local network.
+    in property <bool> nearby-known;
+    in property <image> own-qr;
+    // The device of the dialogs verify, request and remove-device, also when it is in no list.
+    in property <Peer> peer;
+    in-out property <string> entered-id;
+    in-out property <Msg> id-problem;
+    in-out property <string> peer-name;
+    in-out property <string> peer-owner;
+    in-out property <bool> decline-forever;
+    // A change of a device is under way.
+    in property <bool> changing;
+
     in property <[TreeRow]> tree;
     // Shown instead of the tree, for example while the top level is loaded.
     in property <string> tree-placeholder;
@@ -39,6 +56,16 @@ export global Data {
 
     callback open-dialog(DialogKind, int);
     callback close-dialog();
+    // From a step of a dialog to the one before
+    callback go-back();
+    callback open-nearby(string);
+    callback open-request(string);
+    // The part of a name that can be stored
+    pure callback limited(string) -> string;
+    callback check-id();
+    callback connect-peer();
+    callback decline-peer();
+    callback remove-peer();
     // With the action that was shown.
     callback pause(PauseAction);
     callback retry();

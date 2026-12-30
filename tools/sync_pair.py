@@ -219,7 +219,8 @@ class Link:
 class Pair:
     """Both devices, the network between them and the application with its window."""
 
-    def __init__(self, test, version):
+    def __init__(self, test, version, connected=True):
+        """Not `connected`, the devices do not know each other. `one` reaches `two` as soon as it does."""
         self.test = test
         self.one, self.two = test.syncthing("one"), test.syncthing("two", version=version)
         assert self.two.version() == version, f"the other side is {self.two.version()}, not {version}"
@@ -228,8 +229,12 @@ class Pair:
             device.request("PATCH", "/rest/config/options", {"reconnectionIntervalS": 5})
         self.link = Link(self.two.listen_port)
         test.at_end.append(self.link.close)
-        connect(self.one, self.two, through=self.link.port)
         self.ids = self.one.id(), self.two.id()
+        if connected:
+            connect(self.one, self.two, through=self.link.port)
+        else:  # in place of the discovery, which is off
+            self.one.request("PATCH", "/rest/config/defaults/device", {
+                "addresses": [f"tcp://127.0.0.1:{self.link.port}"]})
 
     def folder(self, name, kind="sendreceive", **more):
         """A new folder that both devices share; `kind` is its type on the side of the application."""
@@ -262,9 +267,9 @@ class Pair:
 
     DEFAULTS = {"rescanIntervalS": 4321, "maxConflicts": 5}  # for new folders
 
-    def seed_configuration(self, shared):
+    def seed_configuration(self, shared=None):
         """Gives `one` settings of every kind that the application does not know or show, also in the
-        folder `shared`. Returns the whole configuration for `configuration_changes`."""
+        folder `shared` of connected devices. Returns the whole configuration for `configuration_changes`."""
         nas, vault, tablet, phone, stranger = (new_device_id(self.test.dir / name)
                                                for name in ("nas", "vault", "tablet", "phone", "stranger"))
         config = self.one.get("/rest/config")
@@ -295,14 +300,15 @@ class Pair:
             "versioning": {"type": "staggered", "params": {"maxAge": "864000"}, "cleanupIntervalS": 1800,
                            "fsPath": "", "fsType": "basic"},
             "devices": [{"introducedBy": "", "encryptionPassword": ""} | share for share in shares]})
-        folder = next(folder for folder in wanted["folders"] if folder["id"] == shared.id)
+        folder = next((folder for folder in wanted["folders"] if shared and folder["id"] == shared.id), {})
         folder |= {"versioning": {"type": "simple", "params": {"keep": "7"}, "cleanupIntervalS": 3600, "fsPath": "",
                                   "fsType": "basic"}, "blockPullOrder": "inOrder", "hashers": 1}
         self.one.request("PUT", "/rest/config", wanted)
         # New settings of the web interface close its port for a moment. After a restart that is over.
         self.one.stop()
         self.one.start()
-        self.wait_connected()
+        if shared:
+            self.wait_connected()
         lost = self.configuration_changes(wanted)
         assert not lost, f"Syncthing did not take these settings: {lost}"
         return self.one.get("/rest/config")

@@ -1,12 +1,12 @@
 //! What happens between two requests, against a pretended Syncthing that the tests can stop there.
 
 use avoska_desktop::client::{ApiKey, Client, Endpoint, Session};
-use avoska_desktop::edit;
+use avoska_desktop::edit::{self, DeviceChange, Origin};
 use avoska_desktop::local::Local;
 use avoska_desktop::problem::Msg;
 use avoska_desktop::selection::Rules;
 use avoska_desktop::state::Shared;
-use avoska_desktop::worker::{self, FileCommand, FolderRef, Reply, apply};
+use avoska_desktop::worker::{self, Command, DeviceRef, FileCommand, FolderRef, Reply, apply};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -64,8 +64,18 @@ fn answer(
 
     let mut config = config.lock().unwrap();
     let done = hook(&target, &mut config);
+    let shown = target.strip_prefix("GET /rest/config/devices/");
+    let is_unknown = shown.is_some_and(|id| {
+        config["devices"].as_array().unwrap().iter().all(|it| it["deviceID"] != id)
+    });
     let text = if !done {
         "refused".to_owned()
+    } else if shown.is_some() || target.starts_with("GET /rest/cluster/pending/") {
+        "{}".to_owned()
+    } else if target == "POST /rest/config/devices" {
+        let new = serde_json::from_slice(&body).unwrap();
+        config["devices"].as_array_mut().unwrap().push(new);
+        String::new()
     } else if let Some(id) = target.strip_prefix("PATCH /rest/config/devices/") {
         let change: Value = serde_json::from_slice(&body).unwrap();
         *device(&mut config, id) = change["paused"].clone();
@@ -79,7 +89,11 @@ fn answer(
         let sent: Value = serde_json::from_slice(&body).unwrap();
         json!({ "ignore": sent["ignore"], "error": "bad pattern" }).to_string()
     };
-    let status = if done { "200 OK" } else { "500 Internal Server Error" };
+    let status = match done {
+        true if is_unknown => "404 Not Found",
+        true => "200 OK",
+        false => "500 Internal Server Error",
+    };
     write!(
         stream,
         "HTTP/1.1 {status}\r\nX-Syncthing-ID: ONE\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{text}",
@@ -223,4 +237,80 @@ fn only_the_folder_that_was_seen_is_listed() {
         assert_eq!(entries.unwrap_err().what, Msg::FolderReplaced);
     }
     assert!(!fake.requests.lock().unwrap().contains(&"GET /rest/db/browse".to_owned()));
+}
+
+/// Changes the device NEW that was seen in this Syncthing.
+fn change_device(
+    shared: &Arc<Shared>,
+    syncthing: &str,
+    change: DeviceChange,
+) -> Result<Option<Msg>, Msg> {
+    let (commands, commands_rx) = mpsc::channel();
+    let (replies, replies_rx) = mpsc::channel();
+    let device = DeviceRef { syncthing: syncthing.into(), id: "NEW".into() };
+    commands.send(Command::ChangeDevice { device, change }).unwrap();
+    drop(commands);
+    worker::run(shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
+    let Reply::DeviceChanged { done, .. } = replies_rx.try_recv().unwrap() else {
+        panic!("no answer")
+    };
+    done.map(|after| after.map(|it| it.what)).map_err(|it| it.what)
+}
+
+fn add(origin: Origin, owner: &str) -> DeviceChange {
+    DeviceChange::Add { origin, name: String::new(), owner: owner.into() }
+}
+
+#[test]
+fn what_comes_after_a_change_of_a_device_is_not_a_failure_of_it() {
+    let fake_with = |loads: bool| {
+        fake(devices(false), Box::new(move |request, _| loads || request != "GET /rest/config"))
+    };
+    let (shared, _dir) = shared(json!({}));
+    let fake = fake_with(false);
+    shared.set_client(Some(fake.session.clone()));
+    assert_eq!(
+        change_device(&shared, "ONE", add(Origin::Entered, "")),
+        Ok(Some(Msg::DoneNotLoaded))
+    );
+    // The last question and the write follow each other directly.
+    let requests = fake.requests.lock().unwrap().clone();
+    let post = requests.iter().position(|it| it == "POST /rest/config/devices").unwrap();
+    assert_eq!(requests[post - 1], "GET /rest/config/devices/NEW", "{requests:?}");
+
+    // An application without a file for the owner.
+    let shared = Arc::new(Shared::default());
+    shared.state().set_my_id("ONE");
+    let fake = fake_with(true);
+    shared.set_client(Some(fake.session.clone()));
+    let done = change_device(&shared, "ONE", add(Origin::Entered, "Ann"));
+    assert_eq!(done, Ok(Some(Msg::LocalFile)));
+    assert!(shared.state().devices.contains_key("NEW"));
+}
+
+#[test]
+fn a_device_is_only_changed_in_the_syncthing_where_it_was_seen() {
+    let (shared, _dir) = shared(json!({}));
+    let other = shared.clone();
+    let fake = fake(
+        devices(false),
+        Box::new(move |request, _| {
+            if request == "GET /rest/cluster/pending/devices" {
+                // The event thread has found another Syncthing, and somebody asks there.
+                let mut state = other.state();
+                state.set_my_id("TWO");
+                state.requests.insert("NEW".into(), Default::default());
+            }
+            true
+        }),
+    );
+    shared.set_client(Some(fake.session.clone()));
+    let done = change_device(&shared, "TWO", add(Origin::Entered, ""));
+    assert_eq!(done, Err(Msg::AnotherSyncthing));
+    // The answer of the first one, which knows no request, is not taken for one of the second.
+    assert!(shared.state().requests.contains_key("NEW"));
+    let done = change_device(&shared, "ONE", add(Origin::Request, ""));
+    assert_eq!(done, Err(Msg::RequestGone));
+    let requests = fake.requests.lock().unwrap();
+    assert!(requests.iter().all(|it| it.starts_with("GET ")), "{requests:?}");
 }

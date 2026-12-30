@@ -1,4 +1,4 @@
-import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
+import { Banner, BannerKind, CellData, CellState, ConnState, DeviceRow, FolderMode, FolderRow, Left, Msg, PauseAction, Peer, RowState, Size, TrayKind, TreeNote, When } from "types.slint";
 
 // Texts that depend on a state, also for notifications, which Rust sends.
 export global Strings {
@@ -81,15 +81,31 @@ export global Strings {
 
     // Devices
 
+    // Added here and never connected so far
+    pure public function is-expected(device: DeviceRow) -> bool {
+        !device.connected && !device.seen && !device.paused
+    }
+
+    pure public function peer-name(peer: Peer) -> string {
+        peer.name != "" ? peer.name : peer.short-id
+    }
+
+    pure public function request-count(count: int) -> string {
+        count == 0 ? @tr("No requests") : @tr("{n} request" | "{n} requests" % count)
+    }
+
     pure public function device-state(device: DeviceRow) -> string {
         device.paused ? @tr("Paused")
+            : root.is-expected(device) ? @tr("Not connected yet")
             : !device.connected ? @tr("Offline")
             : device.percent < 100 ? @tr("{0}, {1} left", root.percent(device.percent), root.left(device.left))
             : @tr("Online")
     }
 
     pure public function device-detail(device: DeviceRow) -> string {
-        !device.connected && !device.seen ? @tr("Not connected yet")
+        root.is-expected(device) && device.accepted ? @tr("Connects within a minute")
+            : root.is-expected(device) ? @tr("Has to accept the request")
+            : !device.connected && !device.seen ? @tr("Not connected yet")
             : !device.connected ? @tr("Last seen {}", root.when(device.last-seen))
             : device.waiting ? @tr("Waiting for an answer")
             : device.folders == 0 ? @tr("No shared folders")
@@ -128,7 +144,7 @@ export global Strings {
             : banner.kind == BannerKind.waiting-answer ? @tr("The other devices have not accepted the folders yet.")
             : banner.kind == BannerKind.not-shared ? @tr("The folders are only on this computer.")
             : banner.kind == BannerKind.folders-paused ? @tr("They were paused in Syncthing. Resume them there.")
-            : banner.kind == BannerKind.no-devices ? @tr("Add a device in Syncthing to sync with it.")
+            : banner.kind == BannerKind.no-devices ? @tr("Connect a device to sync with it.")
             : ""
     }
 
@@ -156,6 +172,15 @@ export global Strings {
 
     pure public function folder-problem(folder: string) -> string {
         @tr("Problem with {}", folder)
+    }
+
+    pure public function asked-title() -> string {
+        @tr("A device wants to connect")
+    }
+
+    pure public function asked-text(name: string, short-id: string) -> string {
+        name == "" ? @tr("Its ID begins with {}. The request is in the inbox.", short-id)
+            : @tr("It calls itself {0}, its ID begins with {1}. The request is in the inbox.", name, short-id)
     }
 
     pure public function unreachable-title() -> string {
@@ -213,6 +238,13 @@ export global Strings {
             : what == Msg.path-not-text ? @tr("The path of this folder is not valid Unicode text.")
             : what == Msg.path-overlaps ? @tr("This folder is the same as {}, inside it or around it. Choose another one.", detail)
             : what == Msg.folder-replaced ? @tr("The selection for {} was not applied: the folder was removed, moved or belongs to another Syncthing.", detail)
+            : what == Msg.another-syncthing ? @tr("Another Syncthing is running now. Nothing was changed.")
+            : what == Msg.not-a-device-id ? @tr("This is not a device ID. It has 8 groups of 7 Latin letters and digits.")
+            : what == Msg.own-device-id ? @tr("This is the ID of this computer. Enter the one of the other device.")
+            : what == Msg.device-known ? @tr("This device is in the list already.")
+            : what == Msg.versioning-would-change ? @tr("Syncthing would also change the file versioning of the folder {}, so nothing was done. Decline the request for now instead.", detail)
+            : what == Msg.done-not-loaded ? @tr("The change was made, but Syncthing did not answer after it.")
+            : what == Msg.request-gone ? @tr("This request is not open any more.")
             : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")
             : what == Msg.user-patterns ? @tr("This folder has its own ignore patterns; they take precedence over the checkboxes.")
             : what == Msg.loading ? @tr("Loading…")

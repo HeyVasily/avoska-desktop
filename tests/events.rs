@@ -2,13 +2,14 @@
 
 mod common;
 
+use avoska_desktop::edit::{DeviceChange, Origin};
 use avoska_desktop::events::{Ctl, Notice, Watcher};
 use avoska_desktop::local::Local;
 use avoska_desktop::locate::Locator;
 use avoska_desktop::problem::{Msg, Problem};
 use avoska_desktop::selection::Rules;
 use avoska_desktop::state::{CellState, ConnState, FolderState, PauseAction, Shared};
-use avoska_desktop::worker::{self, Command, FileCommand, FolderRef, Reply};
+use avoska_desktop::worker::{self, Command, DeviceRef, FileCommand, FolderRef, Reply};
 use common::{Syncthing, wait_for, wait_until};
 use serde_json::json;
 use std::sync::{Arc, Mutex, mpsc};
@@ -132,6 +133,8 @@ fn command(running: &Running, command: Command) -> Result<(), Problem> {
     worker::run(running.shared.clone(), "test", commands_rx, |it| replies.send(it).unwrap());
     match replies_rx.try_recv().unwrap() {
         Reply::Paused(done) | Reply::FolderAdded(done) => done,
+        Reply::DeviceChanged { done, .. } => done.map(|after| assert_eq!(after, None)),
+        Reply::IdChecked { id, .. } => id.map(drop),
         other => panic!("{other:?}"),
     }
 }
@@ -382,4 +385,129 @@ fn browsing_a_paused_folder_fails_without_breaking_the_connection() {
     running.wait_folder(FolderState::Paused);
     let client = running.shared.client().unwrap();
     assert!(!client.browse("f", "").unwrap_err().is_disconnect());
+}
+
+#[test]
+fn a_device_is_changed_only_where_and_when_it_was_shown() {
+    // The other one lends its ID and never connects.
+    let (syncthing, other) = (Syncthing::start(), Syncthing::stopped());
+    let (own, id) = (syncthing.id(), other.configured_id());
+    // The address of nobody: nothing leaves this computer.
+    let address = json!({ "addresses": ["tcp://127.0.0.1:1"] });
+    syncthing.request("PATCH", "/rest/config/defaults/device", address);
+    let before = syncthing.request("GET", "/rest/config", json!(null));
+    let dir = tempfile::tempdir().unwrap();
+    let running = watch_with(&syncthing, Local::load(Some(dir.path().join("state.json"))));
+    running.wait_conn(ConnState::Connected);
+    let change = |syncthing: &str, id: &str, change: DeviceChange| {
+        let device = DeviceRef { syncthing: syncthing.into(), id: id.into() };
+        command(&running, Command::ChangeDevice { device, change }).map_err(|it| it.what)
+    };
+    let add = |owner: &str| DeviceChange::Add {
+        origin: Origin::Entered,
+        name: "Name".into(),
+        owner: owner.into(),
+    };
+
+    assert_eq!(change(&id, &id, add("Ann")), Err(Msg::AnotherSyncthing));
+    assert_eq!(change(&own, &own, add("Ann")), Err(Msg::DeviceKnown));
+    assert_eq!(change(&own, &id, DeviceChange::Remove), Err(Msg::DeviceGone));
+    // There is no request to answer.
+    assert_eq!(change(&own, &id, DeviceChange::Ignore), Err(Msg::RequestGone));
+    assert_eq!(syncthing.request("GET", "/rest/config", json!(null)), before);
+    assert!(running.shared.state().owners.is_empty());
+
+    assert_eq!(change(&own, &id, add("Ann")), Ok(()));
+    let owner = || running.shared.state().owners.get(&id).cloned();
+    assert_eq!(
+        (owner().as_deref(), running.shared.state().devices[&id].name.as_str()),
+        (Some("Ann"), "Name")
+    );
+    // Adding it again would replace it.
+    assert_eq!(change(&own, &id, add("Bob")), Err(Msg::DeviceKnown));
+    assert_eq!(owner().as_deref(), Some("Ann"));
+    // The name and the owner can be changed later, each on its own, and nothing else with them.
+    let edit = |name: Option<&str>, owner: Option<&str>| DeviceChange::Edit {
+        name: name.map(Into::into),
+        owner: owner.map(Into::into),
+    };
+    let config = || syncthing.request("GET", &format!("/rest/config/devices/{id}"), json!(null));
+    let mut expected = config();
+    assert_eq!(change(&own, &id, edit(None, Some("Eve"))), Ok(()));
+    assert_eq!((owner().as_deref(), config()), (Some("Eve"), expected.clone()));
+    assert_eq!(change(&own, &id, edit(Some("New"), None)), Ok(()));
+    expected["name"] = json!("New");
+    assert_eq!((owner().as_deref(), config()), (Some("Eve"), expected));
+
+    assert_eq!(change(&own, &id, DeviceChange::Remove), Ok(()));
+    assert_eq!(change(&own, &id, edit(None, Some("x"))), Err(Msg::DeviceGone));
+    assert_eq!((owner(), running.shared.state().devices.contains_key(&id)), (None, false));
+    assert_eq!(syncthing.request("GET", "/rest/config", json!(null)), before);
+
+    let check = |text: &str| command(&running, Command::CheckId { text: text.into() });
+    assert_eq!(check(&format!(" {} ", id.to_lowercase().replace('-', " "))), Ok(()));
+    for wrong in ["", "x", &id[..60], &id.repeat(9), "я", "a&id=b#%"] {
+        assert_eq!(check(wrong).map_err(|it| it.what), Err(Msg::NotADeviceId), "{wrong}");
+    }
+    running.stop(&syncthing);
+}
+
+/// What the user has set up for new devices and folders must not decide about somebody else's.
+#[test]
+fn a_connected_device_gets_no_rights_and_declining_changes_no_folder() {
+    let (one, two) = (Syncthing::start(), Syncthing::start());
+    let (own, id) = (one.id(), two.id());
+    let get = |path: &str| one.request("GET", path, json!(null));
+    let defaults = json!({ "addresses": ["tcp://127.0.0.1:1"], "introducer": true, "autoAcceptFolders": true });
+    one.request("PATCH", "/rest/config/defaults/device", defaults);
+    let running = watch(&one);
+    running.wait_conn(ConnState::Connected);
+    let change = |change: DeviceChange| {
+        let device = DeviceRef { syncthing: own.clone(), id: id.clone() };
+        command(&running, Command::ChangeDevice { device, change })
+    };
+    let add = |origin| DeviceChange::Add { origin, name: String::new(), owner: String::new() };
+    let default_device = get("/rest/config/defaults/device");
+    assert_eq!(change(add(Origin::Entered)), Ok(()));
+    let device = get(&format!("/rest/config/devices/{id}"));
+    assert_eq!(
+        (&device["introducer"], &device["autoAcceptFolders"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(get("/rest/config/defaults/device"), default_device);
+    assert_eq!(default_device["introducer"], json!(true));
+    assert_eq!(change(DeviceChange::Remove), Ok(()));
+
+    // Without a request or an ignored device there is nothing to accept.
+    for origin in [Origin::Request, Origin::Declined] {
+        assert_eq!(change(add(origin)).map_err(|it| it.what), Err(Msg::RequestGone));
+    }
+
+    // Now the other one asks.
+    let device = json!({ "deviceID": own, "addresses": [one.listen] });
+    two.request("POST", "/rest/config/devices", device);
+    let asks = || running.shared.state().requests.contains_key(&id);
+    wait_for("the request", asks);
+    // The versioning without `keep` keeps five versions, the one for new folders keeps one.
+    let versioning = |params| json!({ "versioning": { "type": "simple", "params": params } });
+    one.add_folder(&[]);
+    one.request("PATCH", "/rest/config/folders/f", versioning(json!({})));
+    one.request("PATCH", "/rest/config/defaults/folder", versioning(json!({ "keep": "1" })));
+    let before = get("/rest/config");
+    let refused = change(DeviceChange::Ignore).unwrap_err();
+    assert_eq!(refused.what, Msg::VersioningWouldChange);
+    assert_eq!(get("/rest/config"), before);
+    // A folder with the same parameters takes nothing over.
+    one.request("PATCH", "/rest/config/folders/f", versioning(json!({ "keep": "5" })));
+    let mut before = get("/rest/config");
+    assert_eq!(change(DeviceChange::Ignore), Ok(()));
+    let mut after = get("/rest/config");
+    assert_eq!(after["remoteIgnoredDevices"].as_array().unwrap().len(), 1);
+    for config in [&mut before, &mut after] {
+        config["remoteIgnoredDevices"] = json!(null);
+    }
+    assert_eq!(after, before);
+    assert_eq!(change(add(Origin::Request)).map_err(|it| it.what), Err(Msg::RequestGone));
+    assert_eq!(change(add(Origin::Declined)), Ok(()));
+    running.stop(&one);
 }

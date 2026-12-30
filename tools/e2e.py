@@ -28,6 +28,7 @@ from types import SimpleNamespace
 
 import psutil
 
+from connect_checks import CONNECT_CHECKS
 from desktop import (TOOLS, App, Blocked, Desktop, LinuxDesktop, NoDesktop, macos_windows, native_elements, run,
                      windows_tray_buttons)
 from mcp_client import Mcp
@@ -447,6 +448,33 @@ def small_window(test):
     app.wait("tree", rows=3)
     inside("Close", "Refresh the files", "Documents", "Discard", "Apply")
     mcp.screenshot(test.output / f"{test.name}-files.png")
+    mcp.close_dialog(app)
+
+    # The dialogs about devices, for which a third one asks for a connection.
+    three = test.syncthing("three")
+    three.request("POST", "/rest/config/devices", {"deviceID": one.id(), "addresses": [
+        f"tcp://127.0.0.1:{one.listen_port}"]})
+    mcp.expect("Inbox", description="1 request")
+    asked = one.get("/rest/cluster/pending/devices")[three.id()]["name"]
+    owner = "Owner, stored only on this computer"
+    for label, kind, *labels in (
+            ("Connect device", "ConnectNear", "Nearby", "Enter ID", "My ID", "Cancel"),
+            ("Enter ID", "ConnectCode", "Device ID", "Cancel", "Continue"),
+            ("My ID", "ConnectMine", "QR code with the ID of this computer", "Device ID", "Copy device ID", "Done"),
+            ("Close", "None", "Inbox", "Connect device"),
+            ("Inbox", "Inbox", asked, "Done"),
+            (asked, "Request", "Device ID", "Name on this computer", owner, "Decline permanently", "Decline", "Accept"),
+            ("Close", "None"),
+            ("Laptop", "Device", "Copy device ID", "Remove device", "Name and owner", "Done"),
+            ("Name and owner", "EditDevice", "Name on this computer", owner, "Cancel", "Save"),
+            ("Cancel", "Device"),
+            ("Remove device", "RemoveDevice", "Cancel", "Remove")):
+        mcp.open_dialog(app, label, kind)
+        if kind == "Request":
+            mcp.act("Decline permanently")
+            mcp.expect("Decline permanently", checked=True)
+        inside(*labels)
+        mcp.screenshot(test.output / f"{test.name}-{kind}.png")
 
 
 @check("checks")
@@ -483,12 +511,31 @@ def language(test):
 
 # Checks of the files on two devices, see sync_checks.py. They look at the disk and reach the window
 # through the MCP server, so on Linux one of the two sessions is enough.
-CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland") for name, function in SYNC_CHECKS]
+CHECKS["checks"] += [(name, function, lambda kind: kind != "wayland") for name, function in SYNC_CHECKS + CONNECT_CHECKS]
 # Checks without a window, see rest_checks.py. They belong to the suite `checks`.
 REST = [(name, function, lambda kind: True) for name, function in REST_CHECKS]
 
 
 # Checks of the plain build with real input
+
+
+@check("checks", on_x11)
+def minimized_window_asks_nothing(test):
+    """Nobody sees the devices nearby in a minimized window, so Syncthing is not asked for them."""
+    one, _two = test.small_folders()
+    app, mcp = test.mcp_app(one)
+    window = wait_for("the window", lambda: test.desktop.window(app))
+    mcp.open_dialog(app, "Connect device", "ConnectNear")
+    mark = app.mark()
+    app.wait("asks-nearby", mark, seconds=15)
+    run(["xdotool", "windowminimize", "--sync", window], test.desktop.env)
+    wait_for("a minimized window", test.desktop.is_minimized)
+    asked = len(app.events("asks-nearby"))
+    time.sleep(12)  # more than two intervals
+    assert len(app.events("asks-nearby")) == asked, "a minimized window asks"
+    mark = app.mark()
+    app.second()
+    app.wait("asks-nearby", mark, seconds=15)
 
 
 @check("checks")
@@ -746,6 +793,34 @@ def accessibility(test):
         assert dialog["check box", "Family archive"]["description"] == "Up to date"
         press(desktop, app, "Escape", "dialog", kind="None")
         assert focused_by("Down") == ["Family archive, Laptop"]
+
+        # Connecting: the pages are tabs, a request has the whole ID and a checkbox.
+        three = test.syncthing("three")
+        three.request("POST", "/rest/config/devices", {"deviceID": one.id(), "addresses": [
+            f"tcp://127.0.0.1:{one.listen_port}"]})
+        app.wait("asked", seconds=60)
+        for _ in range(2):  # over the button for a new folder
+            desktop.key("shift+Tab")
+        press(desktop, app, "Return", "dialog", kind="ConnectNear")
+        dialog = {(element["role"], element["name"]): element for element in probe("dump")}
+        assert "selected" in dialog["page tab", "Nearby"]["states"], dialog["page tab", "Nearby"]
+        assert ("landmark", "Connect a device") in dialog and ("page tab", "My ID") in dialog, sorted(dialog)
+        assert focused_by("Tab") == ["Enter ID"]
+        press(desktop, app, "Return", "dialog", kind="ConnectCode")
+        assert ("entry", "Device ID") in {(element["role"], element["name"]) for element in probe("dump")}
+        press(desktop, app, "Escape", "dialog", kind="None")
+        name = one.get("/rest/cluster/pending/devices")[three.id()]["name"]
+        probe("act", "Inbox")
+        app.wait("dialog", kind="Inbox")
+        dialog = {(element["role"], element["name"]): element for element in probe("dump")}
+        assert ("list box", "Requests") in dialog and ("button", name) in dialog, sorted(dialog)
+        press(desktop, app, "Return", "dialog", kind="Request")
+        dialog = {(element["role"], element["name"]): element for element in probe("dump")}
+        assert dialog["entry", "Device ID"]["text"] == three.id(), dialog["entry", "Device ID"]
+        assert "checked" not in dialog["check box", "Decline permanently"]["states"]
+        press(desktop, app, "Escape", "dialog", kind="None")
+        for _ in range(2):  # back to the table
+            desktop.key("Tab")
 
         open_files(desktop, app)
         elements = {(element["role"], element["name"]): element for element in probe("dump")}

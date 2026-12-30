@@ -1,20 +1,22 @@
 //! Connects the window and the tray with the state and the workers. Runs on the UI thread only
 //! and never waits for the network or the disk.
 
+mod devices;
 mod dialogs;
 mod files;
 mod placement;
 mod rows;
 
 use crate::display;
+use crate::edit::Origin;
 use crate::events::{Ctl, Notice};
-use crate::gen_ui::{AppWindow, Data, Strings, Tray};
+use crate::gen_ui::{AppWindow, Data, DialogKind, Strings, Tray};
 use crate::problem::Problem;
 use crate::shell;
-use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState};
+use crate::state::{ConnState, PauseAction, Shared, TrayKind, TrayState, short_id};
 use crate::statelog;
 use crate::tree::size;
-use crate::types::Traffic;
+use crate::types::{Discovered, Traffic};
 use crate::worker::{Command, FileCommand, Reply};
 use dialogs::Dialog;
 use files::Files;
@@ -23,6 +25,7 @@ use serde_json::json;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{CloseRequestResponse, ComponentHandle, Global, ModelRc, SharedString};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
@@ -48,6 +51,18 @@ pub struct Ui {
     asks_traffic: Cell<bool>,
     /// Pause or Resume is under way.
     pausing: Cell<bool>,
+    /// The device that is being changed.
+    changing: RefCell<Option<String>>,
+    nearby_timer: slint::Timer,
+    /// The last answer about the local network.
+    nearby: RefCell<BTreeMap<String, Discovered>>,
+    asks_nearby: Cell<bool>,
+    /// Counts how often that page was opened.
+    visit: Cell<u64>,
+    /// Where the device of the open dialog comes from.
+    origin: Cell<Origin>,
+    /// The name and the owner with which the fields were filled.
+    names: RefCell<(String, String)>,
     /// The connection that the window has last seen.
     seen_connect: Cell<u64>,
 }
@@ -112,6 +127,13 @@ impl Ui {
             traffic: Cell::default(),
             asks_traffic: Cell::default(),
             pausing: Cell::default(),
+            changing: RefCell::default(),
+            nearby_timer: slint::Timer::default(),
+            nearby: RefCell::default(),
+            asks_nearby: Cell::default(),
+            visit: Cell::default(),
+            origin: Cell::default(),
+            names: RefCell::default(),
             seen_connect: Cell::default(),
         });
         UI.set(Some(ui.clone()));
@@ -126,6 +148,9 @@ impl Ui {
         let data = ui.data();
         data.set_folders(ModelRc::from(ui.rows.folders.clone()));
         data.set_devices(ModelRc::from(ui.rows.devices.clone()));
+        data.set_requests(ModelRc::from(ui.rows.requests.clone()));
+        data.set_declined(ModelRc::from(ui.rows.declined.clone()));
+        data.set_nearby(ModelRc::from(ui.rows.nearby.clone()));
         data.set_tree(ModelRc::from(ui.files.tree.clone()));
         data.set_app_version(env!("CARGO_PKG_VERSION").into());
 
@@ -143,6 +168,7 @@ impl Ui {
         data.on_autostart_toggled(move |on| drop(commands.send(Command::SetAutostart(on))));
         files::connect(&ui, &data);
         dialogs::connect(&ui, &data);
+        devices::connect(&ui, &data);
         let weak = Rc::downgrade(&ui);
         ui.window.window().on_close_requested(move || match weak.upgrade() {
             Some(ui) => ui.close_requested(),
@@ -231,6 +257,7 @@ impl Ui {
             statelog::log("window", || json!({ "state": "hidden" }));
             CloseRequestResponse::HideWindow
         } else {
+            self.close_dialog();
             // Without a tray icon a hidden window would be out of reach.
             self.window.window().set_minimized(true);
             statelog::log("window", || json!({ "state": "minimized" }));
@@ -318,6 +345,13 @@ impl Ui {
                     strings.invoke_folder_error(failure.error.into(), items),
                 );
             }
+            Notice::Asked { id, request } => {
+                let strings = self.strings();
+                self.notify(
+                    strings.invoke_asked_title(),
+                    strings.invoke_asked_text(request.name.into(), short_id(&id).into()),
+                );
+            }
             Notice::Unreachable(problem) => {
                 self.notify(self.strings().invoke_unreachable_title(), self.text(&problem));
             }
@@ -337,7 +371,7 @@ impl Ui {
             let state = self.shared.state();
             data.set_connection(state.conn);
             data.set_connection_text(self.text(&state.problem));
-            data.set_own_id(state.my_id.as_str().into());
+            self.update_own_id(&state.my_id);
             data.set_own_name(state.my_name.as_str().into());
             let connected = state.conn == ConnState::Connected;
             let version = if connected { state.version.version.as_str() } else { "" };
@@ -346,6 +380,9 @@ impl Ui {
             data.set_pause_action(tray.action);
             self.rows.update(&state, |id| self.files.is_dirty(id));
             data.set_banner(rows::banner(&state));
+            if self.is_open(DialogKind::ConnectNear) {
+                self.rows.update_nearby(&state.nearby(&self.nearby.borrow()));
+            }
             (connected, state.connects, tray.kind == TrayKind::Syncing)
         };
         self.follow_traffic(syncing);
@@ -413,6 +450,9 @@ impl Ui {
                 self.changed(None);
                 self.folder_added(done);
             }
+            Reply::Nearby { visit, found } => self.nearby_found(visit, found),
+            Reply::IdChecked { text, id } => self.id_checked(&text, id),
+            Reply::DeviceChanged { id, change, done } => self.device_changed(&id, &change, done),
             Reply::Traffic(traffic) => {
                 self.asks_traffic.set(false);
                 if let Some(traffic) = traffic {

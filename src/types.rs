@@ -9,6 +9,26 @@ pub struct Config {
     pub folders: Vec<FolderConfig>,
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
+    #[serde(default, rename = "remoteIgnoredDevices", deserialize_with = "or_default")]
+    pub ignored_devices: Vec<IgnoredDevice>,
+}
+
+/// A device that may not connect and whose requests Syncthing does not report.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct IgnoredDevice {
+    #[serde(rename = "deviceID")]
+    pub device_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub address: String,
+}
+
+/// Go writes an empty list or map as null in some places.
+fn or_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    Ok(Option::deserialize(d)?.unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -89,9 +109,18 @@ pub struct Traffic {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Connection {
-    #[serde(default)]
+    /// Also for a moment while the other device refuses the connection.
     pub connected: bool,
+    pub in_bytes_total: u64,
+}
+
+impl Connection {
+    /// The other device has said more than who it is, so it has this one in its list too.
+    pub fn is_accepted(&self) -> bool {
+        self.connected && self.in_bytes_total > 0
+    }
 }
 
 /// `/rest/stats/device` for one device.
@@ -99,6 +128,25 @@ pub struct Connection {
 #[serde(rename_all = "camelCase", default)]
 pub struct DeviceStatistics {
     pub last_seen: String,
+    #[serde(rename = "lastConnectionDurationS")]
+    pub last_duration: Option<f64>,
+}
+
+/// `/rest/cluster/pending/devices` for one device that wants to connect.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct PendingDevice {
+    /// When it has tried the last time.
+    pub time: String,
+    pub name: String,
+    pub address: String,
+}
+
+/// `/rest/system/discovery` for one device.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Discovered {
+    #[serde(default, deserialize_with = "or_default")]
+    pub addresses: Vec<String>,
 }
 
 /// `/rest/cluster/pending/folders` for one folder: which devices offer it.

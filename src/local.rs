@@ -1,5 +1,5 @@
-//! What this application remembers itself: which devices it has paused. All other settings are
-//! Syncthing's.
+//! What this application remembers itself: which devices it has paused, and whose the devices are.
+//! All other settings are Syncthing's.
 
 use crate::problem::{Msg, Problem};
 use serde::{Deserialize, Serialize};
@@ -12,11 +12,16 @@ const VERSION: u32 = 1;
 /// The devices that were paused here and are paused since, for each Syncthing by its own ID.
 pub type Paused = BTreeMap<String, BTreeSet<String>>;
 
+/// Who a device belongs to, by its ID. Without an entry nobody has said.
+pub type Owners = BTreeMap<String, String>;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Data {
     version: u32,
     #[serde(default)]
     paused: Paused,
+    #[serde(default)]
+    owners: Owners,
 }
 
 /// The file of the application. Without a path nothing can be saved.
@@ -60,13 +65,31 @@ impl Local {
     /// Writes the file if it says something else.
     pub fn save(&mut self, mut paused: Paused) -> Result<(), Problem> {
         paused.retain(|_, devices| !devices.is_empty());
-        if paused == self.data.paused {
+        self.store(Data { version: VERSION, paused, owners: self.data.owners.clone() })
+    }
+
+    pub fn owners(&self) -> &Owners {
+        &self.data.owners
+    }
+
+    /// An empty name removes the entry.
+    pub fn set_owner(&mut self, device: &str, owner: &str) -> Result<(), Problem> {
+        let mut data = Data { version: VERSION, ..self.data.clone() };
+        if owner.is_empty() {
+            data.owners.remove(device);
+        } else {
+            data.owners.insert(device.to_owned(), owner.to_owned());
+        }
+        self.store(data)
+    }
+
+    fn store(&mut self, data: Data) -> Result<(), Problem> {
+        if (&data.paused, &data.owners) == (&self.data.paused, &self.data.owners) {
             return Ok(());
         }
         if let Some(error) = &self.unreadable {
             return Err(Problem::new(Msg::LocalFile, error));
         }
-        let data = Data { version: VERSION, paused };
         let failed = |error: io::Error| Problem::new(Msg::LocalFile, error);
         let path = self.path.as_deref();
         write(path.ok_or_else(|| failed(io::ErrorKind::NotFound.into()))?, &data)
@@ -83,7 +106,7 @@ fn read(path: &Path) -> io::Result<Data> {
         text => text?,
     };
     let reason = match serde_json::from_slice(&text) {
-        Ok(Data { version: VERSION, paused }) => return Ok(Data { version: VERSION, paused }),
+        Ok(data @ Data { version: VERSION, .. }) => return Ok(data),
         Ok(Data { version, .. }) => format!("version {version}"),
         Err(error) => error.to_string(),
     };
@@ -151,6 +174,22 @@ mod tests {
             assert_eq!(std::fs::read_to_string(other).unwrap(), "text");
             assert!(path.symlink_metadata().unwrap().is_file());
         }
+    }
+
+    #[test]
+    fn owners_and_paused_devices_do_not_disturb_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        // A file from before there were owners.
+        std::fs::write(&path, r#"{"version": 1, "paused": {"ONE": ["A"]}}"#).unwrap();
+        let mut local = Local::load(Some(path.clone()));
+        local.set_owner("A", "Аня").unwrap();
+        local.set_owner("B", "Mark").unwrap();
+        local.save(paused(&[("ONE", &["B"])])).unwrap();
+        local.set_owner("B", "").unwrap();
+        let local = Local::load(Some(path));
+        assert_eq!(local.paused(), &paused(&[("ONE", &["B"])]));
+        assert_eq!(local.owners(), &Owners::from([("A".into(), "Аня".into())]));
     }
 
     #[test]
