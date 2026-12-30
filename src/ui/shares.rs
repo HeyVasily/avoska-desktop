@@ -9,7 +9,7 @@ use crate::edit::{Answer, FolderChange, NewFolder};
 use crate::gen_ui::{CellLock, CellState, Data, DialogKind, FolderMode};
 use crate::place;
 use crate::problem::{Msg, Problem};
-use crate::state::{AppState, ConnState, Offer, folder_type};
+use crate::state::{AppState, ConnState, Offer, folder_type, lock};
 use crate::statelog;
 use crate::worker::{Command, DeviceRef, FolderRef, OfferRef};
 use serde_json::json;
@@ -31,7 +31,7 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
     data.on_set_mode(move |mode| with(&weak, |ui| ui.set_mode(mode)));
     let weak = Rc::downgrade(ui);
     data.on_open_offer(move |folder, device, declined| {
-        with(&weak, |ui| ui.open_offer(&folder, &device, declined));
+        with(&weak, |ui| ui.open_offer(&folder, &device, declined, DialogKind::Inbox));
     });
 }
 
@@ -39,24 +39,6 @@ pub fn connect(ui: &Rc<Ui>, data: &Data) {
 fn known(state: &AppState, folder: &str, device: &str, declined: bool) -> Option<Offer> {
     let offers = if declined { &state.declined_offers } else { &state.offers };
     offers.get(&(folder.to_owned(), device.to_owned())).cloned()
-}
-
-/// Why the offer cannot be accepted here.
-fn lock(state: &AppState, it: &OfferRef, is_here: bool) -> CellLock {
-    let is_untrusted = state.devices.get(&it.device.id).is_some_and(|it| it.untrusted);
-    let is_encrypted =
-        |id| state.folders.get(id).is_some_and(|it| it.mode() == FolderMode::Encrypted);
-    if is_here && is_encrypted(&it.folder) {
-        CellLock::EncryptedFolder
-    } else if it.offer.receive_encrypted && !is_here {
-        CellLock::None
-    } else if it.offer.is_encrypted() {
-        CellLock::EncryptedOffer
-    } else if is_untrusted {
-        CellLock::UntrustedDevice
-    } else {
-        CellLock::None
-    }
 }
 
 /// A directory with the name of the offer, where Syncthing creates new folders.
@@ -88,6 +70,13 @@ impl Ui {
             };
             return self.show_problem(&what.into());
         }
+        let open = self.dialog.borrow().as_ref().map_or(DialogKind::None, |it| it.kind);
+        if matches!(cell.state, CellState::Off | CellState::Offered)
+            && known(&self.shared.state(), &folder.id, &device.id, true).is_some()
+        {
+            // It could be encrypted, and its dialog says so.
+            return self.open_offer(&folder.id, &device.id, true, open);
+        }
         let Some(seen) = self.seen_folder(&folder.id) else { return };
         let kind = match cell.state {
             CellState::Off | CellState::Offered => {
@@ -96,7 +85,6 @@ impl Ui {
             CellState::Waiting | CellState::WaitingOffline => DialogKind::RevokeOffer,
             CellState::Shared | CellState::PausedThere => DialogKind::StopShare,
         };
-        let open = self.dialog.borrow().as_ref().map_or(DialogKind::None, |it| it.kind);
         let data = self.data();
         data.set_decline_forever(false);
         let dialog = Dialog {
@@ -131,7 +119,7 @@ impl Ui {
 
     // Offers
 
-    fn open_offer(&self, folder: &str, device: &str, declined: bool) {
+    fn open_offer(&self, folder: &str, device: &str, declined: bool, back: DialogKind) {
         let (offer, path) = {
             let state = self.shared.state();
             let Some(offer) = known(&state, folder, device, declined) else { return };
@@ -146,11 +134,16 @@ impl Ui {
         data.set_decline_forever(false);
         let here = self.seen_folder(folder);
         self.fill_offer(&offer, here.as_ref());
-        let (kind, subject) = (DialogKind::Offer, folder.to_owned());
-        self.present(
-            Dialog { kind, subject, folder: here, offer: Some(offer), ..Default::default() },
-            -1,
-        );
+        let dialog = Dialog {
+            kind: DialogKind::Offer,
+            subject: folder.to_owned(),
+            folder: here,
+            device: offer.device.id.clone(),
+            offer: Some(offer),
+            back,
+            ..Default::default()
+        };
+        self.present(dialog, -1);
     }
 
     fn fill_offer(&self, offer: &OfferRef, here: Option<&FolderRef>) {
@@ -158,7 +151,8 @@ impl Ui {
             let state = self.shared.state();
             let key = (offer.folder.clone(), offer.device.id.clone());
             let peer = super::rows::offer(&state, &key, &offer.offer, offer.declined);
-            (peer, lock(&state, offer, here.is_some()))
+            let folder = here.and_then(|it| state.folders.get(&it.id));
+            (peer, lock(folder, state.devices.get(&offer.device.id), Some(&offer.offer)))
         };
         let data = self.data();
         data.set_peer(peer);
@@ -223,12 +217,14 @@ impl Ui {
     /// Goes back from one of these dialogs to where it was opened.
     pub fn leave_question(&self, dialog: &Dialog) {
         match dialog.kind {
-            DialogKind::Offer => self.show_dialog(DialogKind::Inbox, "", -1),
             DialogKind::UseDirectory => {
                 self.present(Dialog { kind: dialog.back, new: None, ..dialog.clone() }, -1);
             }
             _ if dialog.back == DialogKind::Device => self.open_device(&dialog.device),
             _ if dialog.back == DialogKind::Folder => self.open_folder(&dialog.subject),
+            DialogKind::Offer if dialog.back != DialogKind::None => {
+                self.show_dialog(DialogKind::Inbox, "", -1);
+            }
             _ => self.close_dialog(),
         }
     }

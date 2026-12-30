@@ -1,5 +1,7 @@
 """An isolated Syncthing for the end-to-end tests: a temporary home, loopback addresses only,
 everything that talks to other hosts switched off. Its API key is never printed."""
+import contextlib
+import itertools
 import json
 import os
 import re
@@ -33,10 +35,17 @@ def clean_environment():
     return {name: value for name, value in os.environ.items() if not name.startswith("ST")}
 
 
+PORTS = itertools.count(10_000 + os.getpid() * 997 % 22_000)
+
+
 def free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+    """Not one that the system would choose: it gives those to any connection, also in the time until the
+    port is used and while an instance is stopped. The ports are below those. Each process of the tests
+    begins at another one, far from the next process, and takes none twice."""
+    for port in PORTS:
+        with contextlib.suppress(OSError), socket.socket() as probe:
+            probe.bind(("127.0.0.1", port))
+            return port
 
 
 def wait_for(what, check, seconds=30, step=0.1):

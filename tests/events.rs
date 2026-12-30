@@ -104,6 +104,8 @@ fn follows_start_changes_and_restart() {
         syncthing.request("POST", "/rest/db/scan?folder=f", json!(null));
     }
     running.wait_folder(FolderState::Error);
+    // The notice comes a moment after the state.
+    wait_for("the notice", || running.failures() > 0);
     assert_eq!(running.failures(), 1);
     std::fs::create_dir(&marker).unwrap();
     syncthing.scan();

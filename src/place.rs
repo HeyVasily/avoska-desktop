@@ -2,20 +2,28 @@
 
 use crate::display;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// What Syncthing keeps in a folder for itself and never syncs.
 const INTERNAL: [&str; 3] = [".stfolder", ".stignore", ".stversions"];
 
-/// The path with the home directory in the place of `~`.
-pub fn in_home(home: &str, path: &str) -> PathBuf {
-    let separator = std::path::is_separator;
-    match path.strip_prefix('~') {
-        Some(rest) if rest.is_empty() || rest.starts_with(separator) => {
-            Path::new(home).join(rest.trim_start_matches(separator))
+/// The path without `.` and `..`. Syncthing removes them from the text, before it looks for `~` and
+/// follows links.
+pub fn cleaned(path: &str) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for part in Path::new(path).components() {
+        match (part, clean.components().next_back()) {
+            (Component::CurDir, _) | (Component::ParentDir, Some(Component::RootDir)) => {}
+            (Component::ParentDir, Some(Component::Normal(_))) => drop(clean.pop()),
+            _ => clean.push(part),
         }
-        _ => path.into(),
     }
+    clean
+}
+
+/// The cleaned path with the home directory in the place of `~`.
+pub fn in_home(home: &str, path: &Path) -> PathBuf {
+    path.strip_prefix("~").map_or_else(|_| path.into(), |rest| Path::new(home).join(rest))
 }
 
 /// A name for the directory of an offered folder. Label and ID are what the other device says, so
@@ -111,10 +119,20 @@ mod tests {
     #[test]
     fn a_path_in_the_home_directory() {
         let home = Path::new("home");
-        assert_eq!(in_home("home", "~"), home);
-        assert_eq!(in_home("home", "~/a/b"), home.join("a/b"));
-        assert_eq!(in_home("home", "~user"), Path::new("~user"));
-        assert_eq!(in_home("home", "/a/~"), Path::new("/a/~"));
+        for (path, expected) in [
+            ("~", home.to_owned()),
+            ("~/a/b", home.join("a/b")),
+            ("./a/../~//b/.", home.join("b")),
+            ("~user", "~user".into()),
+            ("/a/~", "/a/~".into()),
+            ("/../a", "/a".into()),
+            // Not in the home directory, but relative.
+            ("~/../a", "a".into()),
+            ("~/b/../../a", "a".into()),
+            ("../~/a", "../~/a".into()),
+        ] {
+            assert_eq!(in_home("home", &cleaned(path)), expected, "{path}");
+        }
     }
 
     #[test]

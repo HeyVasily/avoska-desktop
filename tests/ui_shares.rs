@@ -205,6 +205,76 @@ fn a_click_on_an_empty_cell_offers_the_folder() {
 }
 
 #[test]
+fn a_change_is_for_the_folder_that_the_window_shows() {
+    let test = open();
+    let move_folder = |path: &str| {
+        let mut config = config();
+        config["folders"][0]["path"] = json!(path);
+        // The state is ahead: the window hears of it later.
+        test.shared.state().set_config(serde_json::from_value(config).unwrap());
+    };
+    move_folder("/moved");
+    test.press("Docs, Phone");
+    assert_eq!(test.asked(), [Asked::Change(folder("docs"), share(PHONE))]);
+    test.changed(share(PHONE), Ok(None));
+
+    let refresh = || {
+        move_folder("/docs");
+        test.ui.refresh();
+        move_folder("/moved");
+    };
+    for (kind, row, label) in [(DialogKind::Folder, 0, "Phone"), (DialogKind::Device, 1, "Docs")] {
+        refresh();
+        test.data().invoke_open_dialog(kind, row);
+        test.press(label);
+        assert_eq!(test.asked(), [Asked::Change(folder("docs"), share(PHONE))]);
+        test.changed(share(PHONE), Ok(None));
+        test.key(Key::Escape);
+    }
+    refresh();
+    test.data().invoke_open_dialog(DialogKind::RemoveFolder, 0);
+    test.click("Remove from this computer");
+    assert_eq!(test.asked(), [Asked::Change(folder("docs"), FolderChange::Remove)]);
+    test.changed(FolderChange::Remove, Err(Msg::FolderMoved.into()));
+    test.data().invoke_close_dialog();
+    refresh();
+    test.data().invoke_open_dialog(DialogKind::Files, 0);
+    let loaded = test._receivers.0.try_iter().find_map(|it| match it {
+        FileCommand::LoadIgnores { folder } => Some(folder),
+        _ => None,
+    });
+    assert_eq!(loaded, Some(folder("docs")));
+}
+
+#[test]
+fn a_declined_offer_is_asked_about_before_the_folder_is_shared() {
+    let test = open();
+    test.configure(|config| {
+        config["devices"][2]["ignoredFolders"] = json!([{ "id": "docs", "label": "Theirs" }]);
+    });
+    let warning = "Syncthing does not keep whether a declined folder is encrypted. If it is, accept it in Syncthing.";
+    for (dialog, row, label) in [
+        (DialogKind::None, 0, "Docs, Phone"),
+        (DialogKind::Folder, 0, "Phone"),
+        (DialogKind::Device, 1, "Docs"),
+    ] {
+        if dialog != DialogKind::None {
+            test.data().invoke_open_dialog(dialog, row);
+        }
+        test.press(label);
+        assert_eq!((test.dialog(), test.asked()), (DialogKind::Offer, vec![]), "{label}");
+        assert!(test.find(warning).is_some());
+        test.click("Back");
+        assert_eq!(test.dialog(), dialog, "where it was opened");
+        test.data().invoke_close_dialog();
+    }
+    test.press("Docs, Phone");
+    test.click("Accept folder");
+    let offer = OfferRef { declined: true, ..offer_of("docs", PHONE, "Theirs") };
+    assert_eq!(test.asked(), [Asked::Answer(offer, Answer::Existing(folder("docs")))]);
+}
+
+#[test]
 fn a_share_ends_only_after_a_question() {
     let test = open();
     // Nobody has accepted it so far.
@@ -343,6 +413,31 @@ fn an_offer_is_accepted_with_a_place_and_a_mode() {
     assert_eq!(test.dialog(), DialogKind::Folder);
     let row = test.data().get_folders().row_data(test.data().get_subject() as usize).unwrap();
     assert_eq!(row.id, "new");
+}
+
+#[test]
+fn long_names_leave_the_buttons_in_the_smallest_window() {
+    let test = open();
+    let height = 560.0;
+    test.ui.window.window().set_size(slint::LogicalSize::new(800.0, height));
+    let long = "WORD ".repeat(100);
+    test.configure(|config| {
+        config["folders"][0]["label"] = json!(long);
+        config["devices"][1]["name"] = json!(long);
+        config["devices"][2]["name"] = json!(long);
+        config["devices"][2]["ignoredFolders"] = json!([{ "id": "docs", "label": long }]);
+    });
+    test.offer(json!({ "new": from(PC, json!({ "label": long })) }));
+    let fits = |button: &str| {
+        let button = test.element(button);
+        assert!(button.absolute_position().y + button.size().height < height);
+    };
+    test.data().invoke_open_offer("new".into(), PC.into(), false);
+    fits("Accept folder");
+    test.data().invoke_open_offer("docs".into(), PHONE.into(), true);
+    fits("Accept folder");
+    test.data().invoke_open_dialog(DialogKind::StopShare, 0);
+    fits("Stop sharing");
 }
 
 #[test]

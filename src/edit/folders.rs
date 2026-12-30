@@ -1,6 +1,6 @@
 //! Adding, accepting, sharing and removing folders.
 
-use super::{cleaned, folder_path, overlap, real_path};
+use super::{folder_path, overlap, real_path};
 use crate::client::{Client, Session};
 use crate::gen_ui::FolderMode;
 use crate::place;
@@ -123,6 +123,7 @@ pub fn answer_offer(
     let device = offer.device.id.as_str();
     match answer {
         Answer::New(new) => {
+            check_id(&offer.folder)?;
             let mut kind = folder_type(new.mode);
             if offer.offer.receive_encrypted {
                 kind = folder_type(FolderMode::Encrypted);
@@ -158,9 +159,16 @@ fn same_syncthing(client: &Session, seen: &str) -> Result<(), Problem> {
     if client.own_id == seen { Ok(()) } else { Err(Msg::AnotherSyncthing.into()) }
 }
 
+/// Syncthing takes a `/` in an address for the end of the ID, also when it is encoded, so it would
+/// never find the folder.
+fn check_id(folder: &str) -> Result<(), Problem> {
+    if folder.contains('/') { Err(Msg::FolderIdUnusable.into()) } else { Ok(()) }
+}
+
 /// The folder with all its settings, if it is still the one that the user has seen.
 fn seen(client: &Session, folder: &FolderRef) -> Result<Value, Problem> {
     same_syncthing(client, &folder.syncthing)?;
+    check_id(&folder.id)?;
     let mut all = client.folders()?.into_iter();
     let found = all.find(|it| it["id"] == *folder.id).ok_or(Msg::FolderGone)?;
     if found["path"] == *folder.path { Ok(found) } else { Err(Msg::FolderMoved.into()) }
@@ -278,7 +286,7 @@ fn check_place(client: &Client, new: &NewFolder) -> Result<Vec<FolderConfig>, Pr
             return Err(Problem::new(Msg::PathOverlaps, name));
         }
     }
-    let has_files = place::has_files(&cleaned(&path));
+    let has_files = place::has_files(&path);
     if has_files.map_err(|error| Problem::new(Msg::PathUnusable, error))? && !new.with_files {
         return Err(Msg::DirectoryNotEmpty.into());
     }

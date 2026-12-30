@@ -246,6 +246,9 @@ pub struct AppState {
     pub requests: BTreeMap<String, Request>,
     /// Devices whose requests Syncthing refuses, because the user has said so.
     pub declined: BTreeMap<String, Request>,
+    /// Devices whose connection is an accepted one, from the events. Also those that are not in the
+    /// configuration yet, because the event can come first.
+    pub answering: BTreeSet<String>,
     /// Devices that were connected here after they had asked, so nothing is left to do on them. Only
     /// for the text about the wait, and only in this run.
     pub accepted: BTreeSet<String>,
@@ -268,8 +271,10 @@ impl AppState {
         self.paused_here.entry(own_id.to_owned()).or_default()
     }
 
-    /// Nothing that is known about one Syncthing is true for another.
+    /// Nothing that is known about one Syncthing is true for another. The connections are new ones
+    /// even in the same: events were missed.
     pub fn set_my_id(&mut self, own_id: &str) {
+        self.answering.clear();
         if self.my_id != own_id {
             self.my_id = own_id.to_owned();
             self.folders.clear();
@@ -376,7 +381,9 @@ impl AppState {
         statistics: &BTreeMap<String, DeviceStatistics>,
     ) {
         for (id, device) in &mut self.devices {
-            device.connected = connections.get(id).is_some_and(Connection::is_accepted);
+            device.connected = connections
+                .get(id)
+                .is_some_and(|it| it.is_accepted() || it.connected && self.answering.contains(id));
             let statistics = statistics.get(id);
             let seen = statistics.map_or("", |it| it.last_seen.as_str());
             // The start of the Unix time, in any time zone, stands for never.
@@ -489,6 +496,11 @@ impl AppState {
                 }
             }
             "DeviceConnected" | "DeviceDisconnected" => {
+                if event.kind == "DeviceDisconnected" {
+                    self.answering.remove(text("id"));
+                } else if event.data["deviceName"] != "" {
+                    self.answering.insert(text("id").to_owned());
+                }
                 if let Some(device) = self.devices.get_mut(text("id")) {
                     let was_connected = device.connected;
                     // A device that does not know this one gives no name and hangs up. If it only
@@ -501,6 +513,7 @@ impl AppState {
                 }
             }
             "ClusterConfigReceived" => {
+                self.answering.insert(text("device").to_owned());
                 if let Some(device) = self.devices.get_mut(text("device")) {
                     device.connected = true;
                     device.last_seen = event.time.clone();
@@ -556,16 +569,10 @@ impl AppState {
                 _ => CellState::Waiting,
             }
         };
-        let lock = if folder.mode() == FolderMode::Encrypted {
-            CellLock::EncryptedFolder
-        } else if is_shared {
+        let lock = if is_shared && folder.mode() != FolderMode::Encrypted {
             CellLock::None
-        } else if device.untrusted {
-            CellLock::UntrustedDevice
-        } else if offer.is_some_and(Offer::is_encrypted) {
-            CellLock::EncryptedOffer
         } else {
-            CellLock::None
+            lock(Some(folder), Some(device), offer)
         };
         Cell {
             state,
@@ -706,10 +713,26 @@ pub fn short_id(id: &str) -> &str {
     id.get(..7).unwrap_or(id)
 }
 
+/// Why the folder cannot be shared with the device, or its offer not accepted. Without a folder it
+/// is new here.
+pub fn lock(folder: Option<&Folder>, device: Option<&Device>, offer: Option<&Offer>) -> CellLock {
+    if folder.is_some_and(|it| it.mode() == FolderMode::Encrypted) {
+        CellLock::EncryptedFolder
+    } else if folder.is_none() && offer.is_some_and(|it| it.receive_encrypted) {
+        CellLock::None
+    } else if offer.is_some_and(Offer::is_encrypted) {
+        CellLock::EncryptedOffer
+    } else if device.is_some_and(|it| it.untrusted) {
+        CellLock::UntrustedDevice
+    } else {
+        CellLock::None
+    }
+}
+
 /// The name for the window.
 fn shown(name: &str, instead: &str) -> String {
-    match display::line(name).trim() {
-        "" => display::line(instead),
+    match display::name(name).as_str() {
+        "" => display::name(instead),
         name => name.to_owned(),
     }
 }
@@ -1034,6 +1057,38 @@ mod tests {
         state.set_config(config(&["B"]));
         state.set_config(config(&["A", "B"]));
         assert_eq!(state.accepted, ["B"].map(Into::into).into());
+    }
+
+    #[test]
+    fn a_device_that_connects_before_it_is_known_is_online() {
+        let named = json!({"id": "OTHER12-X", "deviceName": "other"});
+        for accepted in [
+            event("DeviceConnected", named),
+            event("ClusterConfigReceived", json!({"device": "OTHER12-X"})),
+        ] {
+            let mut state = state();
+            let config = state.devices.remove("OTHER12-X");
+            state.apply(&accepted);
+            state.devices.insert("OTHER12-X".into(), config.unwrap());
+            // Syncthing counts the first bytes only some time later.
+            let load = |state: &mut AppState, connected: bool| {
+                let connection = json!({"OTHER12-X": {"connected": connected, "inBytesTotal": 0}});
+                state.set_connections(
+                    &serde_json::from_value(connection).unwrap(),
+                    &BTreeMap::new(),
+                );
+                state.devices["OTHER12-X"].connected
+            };
+            assert!(load(&mut state, true));
+            assert!(load(&mut state, true), "it stays so when it is loaded again");
+            assert!(!load(&mut state, false), "Syncthing says that it has gone");
+            // The next connection can be refused.
+            state.apply(&event("DeviceDisconnected", json!({"id": "OTHER12-X"})));
+            assert!(!load(&mut state, true));
+            state.apply(&accepted);
+            state.set_my_id("ME");
+            assert!(!load(&mut state, true), "from before a restart of Syncthing");
+        }
     }
 
     /// What Syncthing reports while the other device has not accepted this one.

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Syncthing {
@@ -43,8 +44,18 @@ fn syncthing_command() -> Command {
     command
 }
 
+/// Not one that the system would choose: it gives those to any connection, also in the time until
+/// Syncthing listens and while an instance is stopped. The ports are below those. Each process of
+/// the tests begins at another one, far from the next process, and takes none twice.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let first = 10_000 + std::process::id() % 22_000 * 997 % 22_000;
+    loop {
+        let port = u16::try_from(first + NEXT.fetch_add(1, Ordering::Relaxed)).unwrap();
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn replace_all(xml: &mut String, tag: &str, value: &str) {
@@ -114,10 +125,22 @@ impl Syncthing {
             // Only the inner process, without the monitor: there is one process to stop.
             .env("STMONITORED", "yes")
             .envs(env.iter().cloned())
-            .stdout(Stdio::null())
+            .stdout(std::fs::File::create(self.log()).unwrap())
             .stderr(Stdio::null());
-        self.child = Some(command.spawn().unwrap());
-        wait_for("Syncthing to start", || self.client().system_status().is_ok());
+        let client = self.client();
+        let child = self.child.insert(command.spawn().unwrap());
+        let mut exit = None;
+        wait_for("Syncthing to start", || {
+            exit = child.try_wait().unwrap();
+            exit.is_some() || client.system_status().is_ok()
+        });
+        if let Some(status) = exit {
+            panic!("Syncthing: {status}\n{}", std::fs::read_to_string(self.log()).unwrap());
+        }
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.path().join("syncthing.log")
     }
 
     pub fn stop(&mut self) {

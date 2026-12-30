@@ -137,7 +137,11 @@ def share_a_folder(test, version):
     assert tree(here) == files and tree(there).items() >= files.items()
     mcp.expect("Inbox", description="No requests")
 
-    toggle(pair, "Docs")
+    # The declined offer could be an encrypted one, so its dialog comes first.
+    mcp.open_dialog(app, "Docs, Laptop", "Offer")
+    done(pair, "existing", mcp.click, "Accept folder", event="offer")
+    app.wait("dialog", kind="Folder")
+    mcp.close_dialog(app)
     folder.expect_same_as(there)
     expect_cell(pair, "Docs", "Up to date")
     changes = pair.configuration_changes(before, **unchanged)

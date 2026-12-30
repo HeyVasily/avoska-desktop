@@ -18,15 +18,18 @@ use crate::worker::DeviceRef;
 use serde_json::json;
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 mod folders;
 pub use folders::*;
 
 /// The path of a folder from the configuration, where `~` is the home directory of Syncthing.
 pub fn folder_path(client: &Client, path: &str) -> Result<PathBuf, crate::client::Error> {
-    let home = if path.starts_with('~') { client.system_status()?.tilde } else { String::new() };
-    Ok(place::in_home(&home, path))
+    let path = place::cleaned(path);
+    if !path.starts_with("~") {
+        return Ok(path);
+    }
+    Ok(place::in_home(&client.system_status()?.tilde, &path))
 }
 
 /// Whether one of the directories is the other or lies in it. A relative path in the configuration is
@@ -41,25 +44,12 @@ fn real_path(path: PathBuf) -> PathBuf {
     if !path.is_absolute() {
         return path;
     }
-    let clean = cleaned(&path);
-    let mut parts = clean.ancestors().filter_map(|it| Some((it, it.canonicalize().ok()?)));
-    let real: PathBuf = parts.next().map_or(clean.clone(), |(it, real)| {
-        real.components().chain(clean.components().skip(it.components().count())).collect()
+    let mut parts = path.ancestors().filter_map(|it| Some((it, it.canonicalize().ok()?)));
+    let real: PathBuf = parts.next().map_or(path.clone(), |(it, real)| {
+        real.components().chain(path.components().skip(it.components().count())).collect()
     });
     let ignores_case = cfg!(any(windows, target_os = "macos"));
     if ignores_case { real.to_string_lossy().to_lowercase().into() } else { real }
-}
-
-/// Syncthing removes `..` from the text of a path before it follows links.
-fn cleaned(path: &Path) -> PathBuf {
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::ParentDir => drop(clean.pop()),
-            part => clean.push(part),
-        }
-    }
-    clean
 }
 
 /// Changes the record of the devices that were paused here, then the file.
@@ -374,7 +364,10 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("far/away")).unwrap();
         let overlaps = |one: &str, two: &str| {
             // The separators of the system, because Windows takes a path with `/` for other text.
-            let real = |it: &str| real_path(dir.path().join(it.replace('/', MAIN_SEPARATOR_STR)));
+            let real = |it: &str| {
+                let path = dir.path().join(it.replace('/', MAIN_SEPARATOR_STR));
+                real_path(crate::place::cleaned(path.to_str().unwrap()))
+            };
             overlap(&real(one), &real(two))
         };
         for (path, expected) in [

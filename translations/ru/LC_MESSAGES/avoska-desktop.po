@@ -967,6 +967,10 @@ msgid "Do not show further offers of this folder"
 msgstr "Не показывать новые предложения этой папки"
 
 #: ui/strings.slint
+msgid "The ID of this folder contains “/”. Accept or change it in Syncthing."
+msgstr "В ID этой папки есть «/». Примите или измените её в Syncthing."
+
+#: ui/strings.slint
 msgid "Enter the full path of the directory."
 msgstr "Введите полный путь к каталогу."
 

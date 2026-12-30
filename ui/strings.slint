@@ -280,6 +280,7 @@ export global Strings {
             : what == Msg.stopped-not-ignored ? @tr("The folder is not shared any more, but new offers of it will still be shown: {}", detail)
             : what == Msg.mode-changed ? @tr("The mode was changed somewhere else. Nothing was done.")
             : what == Msg.folder-moved ? @tr("The folder has another directory now. Nothing was changed.")
+            : what == Msg.folder-id-unusable ? @tr("The ID of this folder contains “/”. Accept or change it in Syncthing.")
             : what == Msg.path-not-full ? @tr("Enter the full path of the directory.")
             : what == Msg.path-unusable ? @tr("The directory cannot be used: {}", detail)
             : what == Msg.block-wins ? @tr("This folder has ignore patterns that were added after the checkboxes, so the checkboxes win over them. Apply puts your patterns first.")

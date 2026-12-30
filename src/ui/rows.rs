@@ -5,7 +5,8 @@ use crate::gen_ui::*;
 use crate::state::{AppState, Cell, Device, Folder, Offer, Progress, Request, short_id};
 use crate::tree::size;
 use slint::{Model, ModelRc, VecModel};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 /// The rows of the table; each keeps its cells in a model of its own, so that a change in one
@@ -17,12 +18,16 @@ pub struct Rows {
     pub requests: Rc<VecModel<Peer>>,
     pub declined: Rc<VecModel<Peer>>,
     pub nearby: Rc<VecModel<Peer>>,
+    /// The paths of the folders in the rows, by their IDs, as Syncthing has them.
+    paths: RefCell<HashMap<String, String>>,
 }
 
 impl Rows {
     pub fn update(&self, state: &AppState, is_dirty: impl Fn(&str) -> bool) {
         let devices = state.sorted_devices();
         let folders = state.sorted_folders();
+        let paths = folders.iter().map(|(id, it)| (id.to_string(), it.path.clone()));
+        self.paths.replace(paths.collect());
         // The rows first: they look into the list of the devices.
         update_rows(&self.devices, devices.iter().map(|it| device_row(state, *it)).collect());
         let rows = folders.iter().enumerate().map(|(at, (id, folder))| {
@@ -55,6 +60,10 @@ impl Rows {
         };
         update_rows(&self.nearby, devices.iter().map(row).collect());
         devices.len()
+    }
+
+    pub fn path(&self, folder: &str) -> Option<String> {
+        self.paths.borrow().get(folder).cloned()
     }
 
     pub fn folder(&self, id: &str) -> Option<usize> {

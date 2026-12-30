@@ -180,7 +180,10 @@ fn a_new_folder_takes_no_shares_and_no_mode_from_the_defaults() {
     let free = one.dir.path().join("free");
     let mode = FolderMode::SendReceive;
     assert_eq!(add(&device, &new(&free, mode)), Err(Msg::AnotherSyncthing));
-    assert_eq!(add(&own, &new(Path::new("relative"), mode)), Err(Msg::PathNotFull));
+    // For Syncthing the second is relative too: it removes the `..` first.
+    for path in ["relative", "~/../relative"] {
+        assert_eq!(add(&own, &new(Path::new(path), mode)), Err(Msg::PathNotFull));
+    }
     assert_eq!(add(&own, &new(&place.join("in"), mode)), Err(Msg::PathOverlaps));
     std::fs::write(&free, "a file").unwrap();
     assert_eq!(add(&own, &new(&free, mode)), Err(Msg::PathUnusable));
@@ -206,14 +209,17 @@ fn offered(one: &Syncthing, two: &Syncthing) -> OfferRef {
 
 /// Makes the devices tell each other again what they share.
 fn reconnect(one: &Syncthing, two: &Syncthing) {
+    pause(one, two, true);
+    pause(one, two, false);
+}
+
+fn pause(one: &Syncthing, two: &Syncthing, paused: bool) {
     let address = format!("/rest/config/devices/{}", one.id());
-    for paused in [true, false] {
-        two.request("PATCH", &address, json!({ "paused": paused }));
-        wait_for("the connection to change", || {
-            let connections = one.client().connections().unwrap().connections;
-            connections[&two.id()].connected != paused
-        });
-    }
+    two.request("PATCH", &address, json!({ "paused": paused }));
+    wait_for("the connection to change", || {
+        let connections = one.client().connections().unwrap().connections;
+        connections[&two.id()].connected != paused
+    });
 }
 
 #[test]
@@ -223,7 +229,11 @@ fn an_offer_is_declined_for_now_or_permanently_and_accepted_later() {
     one.request("PATCH", "/rest/config/options", json!({ "reconnectionIntervalS": 5 }));
     two.request("PATCH", "/rest/config/options", json!({ "reconnectionIntervalS": 5 }));
     two.write("theirs.txt", "text");
+    // Only the next connection tells about the folder. A connected device can repeat an offer that
+    // was just declined.
+    pause(&one, &two, true);
     two.add_folder(&[&one.id()]);
+    pause(&one, &two, false);
     let offer = offered(&one, &two);
     let is_open = || one.client().pending_folders().unwrap().contains_key("f");
     let before = config(&one);
@@ -333,6 +343,41 @@ fn an_offer_of_a_folder_that_is_here_shares_it() {
 
     assert_eq!(change(&session, &here, FolderChange::Share { device: device.clone() }), Ok(()));
     assert_eq!(ignored(), json!([]), "sharing ends the ignoring");
+}
+
+#[test]
+fn a_folder_with_a_slash_in_its_id_is_left_to_syncthing() {
+    let one = Syncthing::start();
+    let session = one.session();
+    let [device, _] = others(&one);
+    let ignored = json!({ "id": "a/b", "label": "Files", "time": "2026-01-02T03:04:05Z" });
+    let address = format!("/rest/config/devices/{device}");
+    one.request("PATCH", &address, json!({ "ignoredFolders": [ignored] }));
+    // Syncthing 2.2.0 does not list such an offer as open, so it can only be a declined one.
+    let offer = OfferRef {
+        device: DeviceRef { syncthing: one.id(), id: device.clone() },
+        folder: "a/b".into(),
+        offer: Offer { label: "Files".into(), ..Default::default() },
+        declined: true,
+    };
+    let before = config(&one);
+    let place = new(&one.folder_path(), FolderMode::SendReceive);
+    assert_eq!(answer(&session, &offer, Answer::New(place)), Err(Msg::FolderIdUnusable));
+    assert_eq!(config(&one), before);
+
+    let folder = json!({ "id": "a/b", "label": "Files", "path": one.folder_path() });
+    one.request("POST", "/rest/config/folders", folder);
+    let (here, before) = (one.folder_ref("a/b"), config(&one));
+    let (from, to) = (FolderMode::SendReceive, FolderMode::SendOnly);
+    for what in [
+        FolderChange::Share { device },
+        FolderChange::SetMode { from, to },
+        FolderChange::Resume,
+        FolderChange::Remove,
+    ] {
+        assert_eq!(change(&session, &here, what), Err(Msg::FolderIdUnusable));
+    }
+    assert_eq!(config(&one), before);
 }
 
 #[test]
